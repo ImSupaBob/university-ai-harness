@@ -10,6 +10,14 @@ The university would approve models and tools, connect systems such as Moodle, a
 
 For example, a student reading a statistics lecture could ask to see a worked example of a weighted average. When the same student opens a graded lab on that topic, the instructor's rules might allow hints and feedback on the student's calculation. The assistant could ask how the observations were weighted, while the official solution stays inaccessible. Once the instructor publishes the solution for review, the student could return to the same lab and compare the two calculations. The instructor could use recurring questions from the lab to plan the next class.
 
+## Educational Policy as Code
+
+The proposed harness would express university and course access rules as machine-readable policies. The language model could request a tool call. Before executing it, the runtime would check the requested action and resource against the user's authenticated role, Moodle permissions, and current activity. The tool would run only if those checks allow it.
+
+For example, if a student asks to open the official solution, the runtime would check whether Moodle has released that file to that student. Before release, it would deny the read before the file reaches the model. After release, the same request could succeed. Course search would apply the same visibility rule to passages retrieved from the vector database.
+
+An instruction such as “ask the student how they weighted their observations” guides the model's teaching style. The separate access policy controls whether the assistant can retrieve the instructor's worked solution.
+
 ## Features
 
 | Feature | What it should do |
