@@ -1,6 +1,12 @@
 # University AI Harness
 
-A proposed platform that lets a university configure an AI assistant for each course and user role. Instructors define the materials and kinds of help available for an assignment. Students use the assistant alongside their Moodle coursework.
+## The idea
+
+A student working on a problem set may wonder whether they can afford the same AI tools as their classmates and whether asking for help would break the rules of the assignment. We propose that the university fund an AI assistant students can use through their campus accounts. Everyone enrolled in a course would get the same access to its assistant without having to buy a personal subscription, and each assignment would say what help is available.
+
+An *agent harness* is the software around a language model that determines what information it receives, which tools it can use, and what actions it can take. The university would choose the models, connect systems such as Moodle, and set access and usage limits. Within those limits, instructors could tailor the assistant to a course or a single assignment. Researchers and administrative staff could use the same platform with the data and tools their roles require.
+
+For example, a student who gets an unexpected result in a statistics lab could show the assistant their calculation. It could point to the relevant lecture and ask how they weighted their observations. The instructor's worked solution would stay outside the assistant's reach until the instructor publishes it. The instructor could then use recurring questions from the lab to decide what to revisit in the next class.
 
 ## Features
 
