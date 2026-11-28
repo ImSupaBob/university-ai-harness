@@ -39,3 +39,14 @@ For example, a student who gets an unexpected result in a statistics lab could s
 ### University
 
 - As a university administrator, I want to assign AI configurations by role and course so students, instructors, researchers, and staff get the appropriate models, tools, data access, and usage limits for their work.
+
+## References
+
+| Project | Relevance to our proposal |
+| --- | --- |
+| [Cogniti](https://cogniti.ai/) | Instructors build course assistants by choosing teaching materials and describing how the agent should respond to students. |
+| [LearnWise AI](https://www.learnwise.ai/news-insights/who-controls-what-an-ai-tutor-can-access-in-your-lms) | Its tutor uses course enrollment and content visibility to determine which materials it can draw on for each student. |
+| [Stanford AI Playground](https://uit.stanford.edu/aiplayground) | One campus account gives users access to several models. They can compare answers side by side or use an agent to search Stanford's administrative guide. |
+| [CS50.ai](https://cs50.readthedocs.io/cs50.ai/) | The CS50 Duck offers hints while students debug code in their editor. It shows how a course can make permitted AI help available where students already work. |
+| [Open WebUI for Education](https://openwebui.com/education) | Campus IT can host the workspace and choose which models, tools, and knowledge collections each class, department, or lab can use. |
+| [Soria](https://soria.ai/platform/) | Teams can test and publish versions of an agent with its own sources and tools. Scheduled agents can deliver reminders and digests, a pattern relevant to our course calendar. |
