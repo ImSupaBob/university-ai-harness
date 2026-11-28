@@ -1,21 +1,21 @@
-# Совместная работа на хакатоне
+# Hackathon collaboration
 
-Каждый участник описывает свою идею в привычном coding agent. Ветку, координацию, проверку и слияние ведёт агент. Общая память команды — Git в `origin`. README описывает замысел проекта. HTML-файлы в корне — макеты. Стек и команды проверки выбирай по реальной задаче и актуальному коду.
+Each team member describes their idea to the coding agent they normally use. The agent manages the branch, coordinates with other contributors, verifies the work, and handles the merge. The Git remote `origin` is the team's shared record. The README describes the project idea, and the HTML files in the repository root are mockups. Choose the stack and verification commands based on the task and the current code.
 
-## Перед правками
+## Before editing
 
-1. Выполни `git fetch origin --prune`. Для новой идеи создай ветку `work/<id>` от `origin/main` и опубликуй её. Для `<id>` используй короткое название идеи с уникальным суффиксом. При продолжении используй прежнюю ветку. Если в рабочей копии есть чужие правки, создай отдельный `git worktree`.
-2. Прочитай записи из ветки `origin/coordination`. Для своей записи используй отдельное временное рабочее дерево от её вершины. При первом запуске начни его от `origin/main`. Создай там файл `active/<id>.md` с одной строкой, например `work/course-search-a81f | найти курс по названию | список курсов`. Закоммить только эту запись и выполни из этого дерева `git push origin HEAD:refs/heads/coordination`.
-3. Если другой агент успел обновить ветку, получи свежую вершину, перечитай записи и повтори **только своё изменение** поверх неё обычным push. Этот же порядок действует при снятии записи. После успешной публикации сопоставь свою идею со всеми записями. Ветка `coordination` живёт отдельно от `main`.
+1. Run `git fetch origin --prune`. For a new idea, create a branch named `work/<id>` from `origin/main` and push it. For `<id>`, use a short name for the idea with a unique suffix. When continuing an idea, reuse its branch. If the working tree contains someone else's changes, use `git worktree` to create a separate working tree.
+2. Read the entries on `origin/coordination`. To add your entry, create a separate temporary worktree at the tip of that branch. If the coordination branch does not exist yet, start from `origin/main`. In that worktree, create `active/<id>.md` with a single line, such as `work/course-search-a81f | find a course by name | list of courses`. Commit only that entry and run `git push origin HEAD:refs/heads/coordination` from the same worktree.
+3. If another agent updates the branch first, fetch the latest tip, reread the entries, reapply **only your change** on top of that tip, and push normally. Follow the same procedure when removing your entry. After your push succeeds, compare your idea with all active entries. Keep `coordination` separate from `main`.
 
-## Когда идеи пересекаются
+## When ideas overlap
 
-- Один файл может понадобиться нескольким людям. Если результаты совместимы, продолжай в своей ветке. Публикуй готовые части работы, чтобы коллеги могли их проверить.
-- Если результат уже реализуется, сверь запрос с опубликованной веткой коллеги. Добавь в своей ветке только недостающее или проверь готовое. Если запрос полностью совпал и код ещё в работе, сообщи участнику, в какой ветке ведётся работа, и сними свою запись.
-- Если требования противоречат друг другу, задай участнику один конкретный вопрос с предлагаемым решением. До ответа отложи спорную часть. Остальную работу можно продолжить.
+- Several contributors may need to edit the same file. If the intended changes are compatible, continue on your branch. Push completed parts of the work so teammates can review them.
+- If someone is already working on the requested outcome, check their published branch against the request. Add only what is missing on your branch, or verify what is already complete. If their work covers the entire request and is still in progress, tell the team member which branch to follow and remove your coordination entry.
+- If requirements conflict, ask the team member one specific question and propose a resolution. Set the disputed part aside until they reply. You can continue with the rest of the work.
 
-## Перед завершением
+## Before finishing
 
-Обнови сведения из `origin`, совмести свою работу со свежей `main` и проверь затронутые сценарии, включая поведение, добавленное коллегами. Совместимые конфликты разрешай самостоятельно. Влей проверенный результат обычным push в `main` или через pull request, если этого требует репозиторий. Если `main` успела измениться, повтори совмещение и проверку. Сохраняй опубликованную историю обеих общих веток.
+Fetch the latest changes from `origin`, bring your work up to date with `main`, and verify the affected scenarios, including behavior added by teammates. Resolve merge conflicts yourself when the intended changes are compatible. Merge the verified result into `main` with a normal push, or use a pull request if the repository requires one. If `main` advances in the meantime, integrate the new changes and verify again. Preserve the published history of both shared branches.
 
-После подтверждённого слияния или отмены идеи удали свою запись из `coordination`. Пока pull request ожидает обязательного одобрения, оставь запись со ссылкой на него. Сообщи участнику, что получилось, что проверено и где доступен результат. Если доступ к Git или обязательная проверка заблокировали работу, укажи, на каком шаге она остановилась.
+Once the merge is confirmed or the idea is canceled, remove your entry from `coordination`. While a pull request is awaiting required approval, keep the entry and include a link to the pull request. Tell the team member what you completed, what you verified, and where to find the result. If Git access or a required check blocks progress, identify the step where work stopped.
