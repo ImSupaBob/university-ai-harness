@@ -1,0 +1,173 @@
+<!-- Everything will be interconnected across multiple pages. For now, these blocks represent future navigation buttons, with labels showing what each target page will contain -->
+<!-- For now, this is our initial idea for the web interface; later, we plan to split everything into separate files, such as .html and .css.-->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Student Page — Project Prototype</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --bg-cloud: #FAF9F8;
+      --surface-white: #FFFFFF;
+      --border-soft: #E3DFEE;
+      --text-main: #2A1B33;
+      --text-muted: #645973;
+      --heartless: #623B70;
+      --shy: #AAAAFF;
+      --shy-soft: #EEEEFF;
+      --heartless-soft: #F3ECF6;
+    }
+
+    body {
+      font-family: 'Inter', sans-serif;
+      background-color: var(--bg-cloud);
+      color: var(--text-main);
+    }
+
+    .placeholder-box {
+      background-color: var(--surface-white);
+      border: 1.5px dashed #C7BEDB;
+      border-radius: 18px;
+      box-shadow: 0 4px 18px rgba(98, 59, 112, 0.04);
+    }
+
+    .solid-box {
+      background-color: var(--surface-white);
+      border: 1.5px solid var(--border-soft);
+      border-radius: 20px;
+      box-shadow: 0 6px 24px rgba(98, 59, 112, 0.05);
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col">
+
+  <!-- Top Navigation Bar -->
+  <header class="bg-[#FFFFFF] border-b-[1.5px] border-[#E3DFEE] px-4 sm:px-8 py-4">
+    <div class="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-3">
+        <div class="w-9 h-9 rounded-xl bg-[#623B70] text-white flex items-center justify-center font-extrabold text-xs">
+          LOGO
+        </div>
+        <div>
+          <div class="font-extrabold text-base text-[#623B70]">[Here will be the Project Name]</div>
+          <div class="text-xs text-[#645973]">Student Dashboard • Work in Progress</div>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Content -->
+  <main class="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-8 py-8 space-y-6">
+
+    <!-- Welcome / Project Description Block -->
+    <section class="solid-box p-6 sm:p-8 space-y-3">
+      <span class="inline-block text-[11px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-[#F3ECF6] text-[#623B70]">
+        Header Section
+      </span>
+      <h1 class="text-2xl sm:text-3xl font-extrabold text-[#623B70]">
+        Here will be the Project Name & Main Headline
+      </h1>
+      <p class="text-sm text-[#645973] max-w-2xl">
+        Here will be a short description of how this AI learning assistant helps students understand topics step-by-step without giving away direct answers.
+      </p>
+    </section>
+
+    <!-- Your Subjects Block -->
+    <section class="solid-box p-6 space-y-4">
+      <div class="flex items-center justify-between">
+        <h2 class="text-lg font-extrabold text-[#623B70]">Your Subjects</h2>
+        <span class="text-xs text-[#645973]">Course cards placeholder</span>
+      </div>
+
+      <div class="grid md:grid-cols-3 gap-4">
+        <div class="placeholder-box p-5 space-y-2 bg-[#EEEEFF]/35">
+          <span class="inline-block text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-[#623B70] text-white">
+            Active Demo Subject
+          </span>
+          <h3 class="text-base font-bold text-[#2A1B33]">Here will be the Main Subject Title</h3>
+          <p class="text-xs text-[#645973]">Here will be the teacher's name, current topic, and progress bar.</p>
+        </div>
+
+        <div class="placeholder-box p-5 space-y-2">
+          <span class="inline-block text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-[#EEEEFF] text-[#2A1B33]">
+            Subject 2
+          </span>
+          <h3 class="text-base font-bold text-[#2A1B33]">Here will be another University Course</h3>
+          <p class="text-xs text-[#645973]">Here will be course status and upcoming deadline info.</p>
+        </div>
+
+        <div class="placeholder-box p-5 space-y-2">
+          <span class="inline-block text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-[#EEEEFF] text-[#2A1B33]">
+            Subject 3
+          </span>
+          <h3 class="text-base font-bold text-[#2A1B33]">Here will be another University Course</h3>
+          <p class="text-xs text-[#645973]">Here will be course status and upcoming deadline info.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Core Learning Workspace: Study Blocks + AI Chat -->
+    <section class="grid lg:grid-cols-12 gap-5">
+      <div class="lg:col-span-7 placeholder-box p-6 space-y-3 min-h-[220px] flex flex-col justify-between">
+        <div class="space-y-2">
+          <span class="inline-block text-[11px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-[#EEEEFF] text-[#623B70]">
+            Learning Stages & Quiz Block
+          </span>
+          <h3 class="text-lg font-extrabold text-[#2A1B33]">Here will be Step-by-Step Study Blocks</h3>
+          <p class="text-xs sm:text-sm text-[#645973]">
+            Here the study material will be divided into readable parts (Part 1, Part 2, Part 3) followed by a short checkpoint quiz.
+          </p>
+        </div>
+        <div class="p-3 rounded-xl bg-[#FAF9F8] border border-[#E3DFEE] text-xs text-[#645973]">
+          [Placeholder for scrollable topic cards and mini-test questions]
+        </div>
+      </div>
+
+      <div class="lg:col-span-5 placeholder-box p-6 space-y-3 min-h-[220px] flex flex-col justify-between">
+        <div class="space-y-2">
+          <span class="inline-block text-[11px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-[#F3ECF6] text-[#623B70]">
+            AI Tutor Chat Block
+          </span>
+          <h3 class="text-lg font-extrabold text-[#2A1B33]">Here will be the AI Chat & File Upload</h3>
+          <p class="text-xs sm:text-sm text-[#645973]">
+            Here students will upload study files, ask questions, and receive step-by-step hints (Level 1–3) instead of ready solutions.
+          </p>
+        </div>
+        <div class="p-3 rounded-xl bg-[#FAF9F8] border border-[#E3DFEE] text-xs text-[#645973]">
+          [Placeholder for uploaded files, chat messages, and message input]
+        </div>
+      </div>
+    </section>
+
+    <!-- Calendar & Progress Statistics -->
+    <section class="grid md:grid-cols-2 gap-5">
+      <div class="placeholder-box p-6 space-y-2">
+        <span class="inline-block text-[11px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-[#EEEEFF] text-[#2A1B33]">
+          Calendar Block
+        </span>
+        <h3 class="text-lg font-extrabold text-[#2A1B33]">Here will be the Calendar & Deadlines</h3>
+        <p class="text-xs sm:text-sm text-[#645973]">
+          Here will be a monthly schedule showing lectures, planned study sessions, and lab deadlines.
+        </p>
+      </div>
+
+      <div class="placeholder-box p-6 space-y-2">
+        <span class="inline-block text-[11px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-[#F3ECF6] text-[#623B70]">
+          Progress Statistics Block
+        </span>
+        <h3 class="text-lg font-extrabold text-[#2A1B33]">Here will be Student Progress Charts</h3>
+        <p class="text-xs sm:text-sm text-[#645973]">
+          Here will be visual charts showing study activity, independence score, and topic completion progress.
+        </p>
+      </div>
+    </section>
+
+  </main>
+
+</body>
+</html>
