@@ -18,21 +18,6 @@ For example, if a student asks to open the official solution, the runtime would 
 
 An instruction such as “ask the student how they weighted their observations” guides the model's teaching style. The separate access policy controls whether the assistant can retrieve the instructor's worked solution.
 
-## Features
-
-| Feature | What it should do |
-| --- | --- |
-| Moodle integration | Respect each user's existing Moodle permissions when accessing courses, assignments, and files. Let students download all assignments from their practical sessions into a folder on their computer. |
-| Course materials | Index each course's materials in a vector database. Retrieve relevant passages from sources the student has permission to read and link back to them in the answer. |
-| Arena integration | Use problem-set results from Arena to show instructors which exercises students struggle with. Report specific errors and how often they occur so instructors can plan the next class around them. |
-| Calendar | Bring exam dates, project deadlines, and other important course events into one view. |
-| Reminders and summaries | Notify students about upcoming exams and deadlines. Provide a short digest of what is due, when, and for which course. |
-| Interaction analytics | Record the questions students ask the assistant. Let instructors review recurring questions and see examples of difficulties students report while working on assignments. |
-| Knowledge checks | Let instructors create targeted quizzes to check whether students understand a topic or have overcome a difficulty identified in a problem set. |
-| Lecture notes | Turn lecture content into structured written notes that students can read and review. |
-| System and user permissions | Let the university set which tools and data sources the platform can access. Within those boundaries, apply permissions for the individual user, their role, and their course enrollment. |
-| Activity-based configuration | When a user opens an activity, derive the model, tools, sources, usage limits, and level of assistance from their permissions and the rules for that course and activity. Show the user what help is available there. |
-
 ## User stories
 
 ### Student
