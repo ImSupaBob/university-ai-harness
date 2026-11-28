@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createHarness, HttpError } from './harness.js';
-import { createLocalModel, createTelitModel } from './model.js';
+import { createTelitModel } from './model.js';
 
 const assets = new Map([
   ['/app.js', ['text/javascript; charset=utf-8', readFileSync(new URL('./public/app.js', import.meta.url))]],
@@ -12,7 +12,7 @@ const index = readFileSync(new URL('./public/index.html', import.meta.url));
 
 function selectedModel() {
   const apiKey = process.env.TELIT_API_KEY?.trim();
-  return apiKey ? createTelitModel({ apiKey }) : createLocalModel();
+  return apiKey ? createTelitModel({ apiKey }) : undefined;
 }
 
 function send(response, status, type, body) {
@@ -104,7 +104,13 @@ export function createApp({ harness = createHarness({ model: selectedModel() }) 
         }
         if (!session) throw new HttpError(401, 'Sign in with a campus test account.');
         const activity = path.match(/^\/api\/activities\/(lecture|lab)\/(settings|chat)$/);
-        if (activity?.[2] === 'chat') return json(response, 200, await harness.ask(session, activity[1], input));
+        if (activity?.[2] === 'chat') {
+          const client = new AbortController();
+          response.once('close', () => {
+            if (!response.writableEnded) client.abort();
+          });
+          return json(response, 200, await harness.ask(session, activity[1], input, client.signal));
+        }
         if (activity?.[2] === 'settings') harness.configure(accountId, activity[1], input);
         else if (path === '/api/profile') harness.assign(accountId, input);
         else if (path === '/api/allowance') harness.setAllowance(accountId, input.remaining);
@@ -114,6 +120,7 @@ export function createApp({ harness = createHarness({ model: selectedModel() }) 
       }
       throw new HttpError(404, 'Page not found.');
     } catch (error) {
+      if (response.destroyed) return;
       const status = error instanceof HttpError ? error.status : 500;
       const message = error instanceof HttpError ? error.message : 'An unexpected error occurred.';
       if (status === 500) console.error(error);

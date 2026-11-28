@@ -6,6 +6,7 @@
   "engines": { "node": ">=24" },
   "scripts": {
     "start": "node --env-file-if-exists=.env server.js",
+    "dsh": "pwsh -NoProfile -File scripts/start-dsh.ps1",
     "test": "node --test"
   }
 }

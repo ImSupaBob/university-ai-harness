@@ -82,7 +82,8 @@ export function createMoodle(demo) {
     },
     search(query, visibleIds) {
       const terms = (query.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])
-        .filter(term => term.length > 2);
+        .filter(term => term.length > 2)
+        .map(term => term.length > 4 ? term.replace(/s$/, '') : term);
       if (!terms.length) return [];
       return index.filter(record => visibleIds.has(record.sourceId))
         .filter(record => terms.every(term => record.text.toLowerCase().includes(term)))

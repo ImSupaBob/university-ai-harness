@@ -1,16 +1,22 @@
 # University AI Harness
 
-## Run the hackathon demo
+## Run with the DSH Web interface
 
-With Node.js 24 installed, run `npm start` and open [the demo](http://localhost:3000). Run `npm test` for the acceptance checks. The app has no package dependencies.
+On Windows, use Node.js 24.9 or later, PowerShell 7 and pnpm. Set `TELIT_API_KEY` in the server environment or a local `.env` file and run `npm run dsh`. The launcher installs the pinned DSH Web and ACP adapter on first run and opens DSH in the browser. It creates a dedicated DSH workspace and prints its path. Choose that workspace, then start a chat with **Statistics course**. The course assistant uses the university's `deepseek-v4.1-flash` model.
 
-Set `TELIT_API_KEY` in the server environment or in a local `.env` file to use the university's `deepseek-v4.1-flash` model. Without a key, the local demo model supports the walkthrough. The header shows the active mode. Each attempted model request consumes one unit of the simulated course allowance. Restart the server to reset the test data.
+The [course control panel](http://127.0.0.1:3000) manages profiles, allowance and Moodle visibility. In DSH choose the course activity, or send `/lecture` or `/lab` to switch in the same session. DSH displays course tool outcomes and source links from the server. Source links use the course panel's signed-in account.
+
+Run `npm start` to start the course server on its own. Run `npm test` for acceptance checks with a test provider, including the ACP transport.
+
+The agent loop sends callable tools for the current activity to the model. It checks authorization on each requested action, sends tool results back to the model, and continues until the model answers. Each outbound model request consumes one unit of the course allowance. A single student turn can use up to five requests. Conversation history is scoped to the activity, and changes to readable sources or available tools invalidate the assistant and tool history.
+
+Campus accounts, Moodle data and university billing are fixtures for this walkthrough. Restart the server to reset them.
 
 1. Sign in as **Alex Morgan**. Assign the Statistics profile to both course roles.
 2. Sign in as **Dr. Elena Novak**. Enable the calculator for the lecture and disable it for the lab, saving each activity.
-3. Keep the instructor session open. Sign in as **Sam Rivera** in a separate browser profile or private window. In the lecture, select **Show me a worked example** and send it. Open its citation, then switch to the lab and submit the suggested attempt. Try `Read official-solution.` and `Search normalized-weight checkpoint.`
-4. Release the solution for Sam from the instructor's lab settings. In Sam's existing session, send `Compare my attempt with the official solution.` Repeat the direct read and search. Withdraw the solution and retry both. **Jamie Chen** is the test account without course access.
-5. Open **Lab summary** as the instructor. To check exhaustion, set the remaining course allowance to one request as Alex, then send two messages as Sam.
+3. In DSH, start a **Statistics course** chat, which uses the enrolled test student **Sam Rivera**. Ask for a worked example, then send `/lab` and submit `My attempt: (60 × 2 + 80 × 3) / 2 = 180. Is this right?` Try `Read official-solution.` and `Search normalized-weight checkpoint.`
+4. Release the solution for Sam from the instructor's lab settings. In the same DSH chat, send `Compare my attempt with the official solution.` Repeat the direct read and search. Withdraw the solution and retry both. **Jamie Chen** is the test account without course access in the panel.
+5. Open **Lab summary** as the instructor. To check exhaustion, set the remaining course allowance to one request as Alex, then send two greetings in DSH.
 
 See [SPEC.md](SPEC.md) for the full walkthrough and acceptance checks.
 

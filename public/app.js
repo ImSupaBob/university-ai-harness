@@ -175,17 +175,31 @@ function renderInstructor(activity) {
 function renderConversation(activity) {
   const allowed = new Set(activity.sources.map(source => source.id));
   const turns = (conversations.get(activity.id) ?? []).filter(turn =>
-    !turn.sources?.some(source => !allowed.has(source.id)));
+    !turn.dependsOn?.some(id => !allowed.has(id)));
   return turns.map(turn => `<article class="turn ${turn.type}">
     <p class="turn-label">${{ user: 'You', assistant: 'Course assistant', error: 'Request unavailable' }[turn.type]}</p>
     <p class="turn-text">${escapeHtml(turn.text)}</p>
     ${turn.sources?.length ? '<ul class="source-list">' + turn.sources.map(source =>
       `<li><a href="${escapeHtml(source.href)}" target="_blank" rel="noopener">${escapeHtml(source.title)} ↗</a></li>`).join('') + '</ul>' : ''}
+    ${turn.trace?.length ? renderTrace(turn.trace) : ''}
   </article>`).join('');
+}
+
+function renderTrace(trace) {
+  const count = trace.filter(event => event.kind === 'model').length;
+  return `<details class="run-trace"><summary>${count} model ${count === 1 ? 'step' : 'steps'}</summary><ol>
+    ${trace.map(event => {
+      const label = event.kind === 'model'
+        ? 'Model request ' + event.step + (event.tokens === undefined ? '' : ' · ' + event.tokens + ' tokens')
+        : event.name + ' · ' + (event.status === 'ok' ? 'Executed' : 'Denied') + (event.message ? ' · ' + event.message : '');
+      return '<li>' + escapeHtml(label) + '</li>';
+    }).join('')}
+  </ol></details>`;
 }
 
 function renderStudent(activity) {
   const busy = pending.has(activity.id);
+  const modelUnavailable = state.modelMode === 'unavailable';
   const hasTurns = Boolean(conversations.get(activity.id)?.length);
   const suggestions = activity.comparison ? ['Compare my attempt with the official solution.', ...examples.lab] : examples[activity.id];
   const help = activity.comparison ? 'Hints, feedback and solution comparison' : helpNames[activity.mode];
@@ -218,8 +232,9 @@ function renderStudent(activity) {
         <form class="composer" id="chat-form">
           ${hasTurns && activity.comparison ? '<button class="suggestion follow-up" type="button" data-suggest="Compare my attempt with the official solution.">Compare with the official solution</button>' : ''}
           <label class="sr-only" for="message">Message the course assistant</label>
-          <div class="composer-row"><textarea id="message" name="message" maxlength="2000" placeholder="Ask about this activity…" rows="2" required ${busy ? 'disabled' : ''}></textarea>
-            <button class="primary" ${busy ? 'disabled' : ''}>Send</button></div>
+          <div class="composer-row"><textarea id="message" name="message" maxlength="2000" placeholder="Ask about this activity…" rows="2" required ${busy || modelUnavailable ? 'disabled' : ''}></textarea>
+            <button class="primary" ${busy || modelUnavailable ? 'disabled' : ''}>Send</button></div>
+          ${modelUnavailable ? '<small>The server needs TELIT_API_KEY to start the assistant.</small>' : ''}
           <small>${state.remaining} university-funded requests remaining</small>
         </form>
       </section>
@@ -229,7 +244,7 @@ function renderStudent(activity) {
 
 function render() {
   const actor = state.actor;
-  const modelLabel = state.modelMode === 'telit' ? 'University model' : 'Local demo model';
+  const modelLabel = state.modelMode === 'telit' ? 'University model' : 'Model unavailable';
   accountBar.innerHTML = `<span class="model-status"><span aria-hidden="true"></span>${modelLabel}</span>`
     + (actor ? `<span class="account-name">${escapeHtml(actor.name)}</span><button type="button" class="sign-out" data-signout>Sign out</button>` : '');
   if (!actor) main.innerHTML = renderSignIn();
@@ -311,7 +326,7 @@ async function chat(message) {
     const reply = await api('activities/' + currentActivity + '/chat', { message });
     if (sessionVersion !== version) return;
     state.remaining = reply.remaining;
-    turns.push({ type: 'assistant', text: reply.answer, sources: reply.sources });
+    turns.push({ type: 'assistant', text: reply.answer, sources: reply.sources, dependsOn: reply.dependsOn, trace: reply.trace });
   } catch (error) {
     turns.push({ type: 'error', text: error.message });
   }

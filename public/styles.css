@@ -143,6 +143,9 @@ thead { background: var(--tint); color: var(--green-dark); }
 .turn-text { white-space: pre-wrap; }
 .source-list { display: grid; gap: .3rem; list-style: none; margin: .65rem 0 0; padding: .5rem 0 0; border-top: 1px solid var(--line); font-size: .84rem; }
 .thinking { color: var(--muted); font-size: .86rem; }
+.run-trace { margin-top: .6rem; color: var(--muted); font-size: .82rem; }
+.run-trace summary { cursor: pointer; }
+.run-trace ol { margin: .35rem 0 0; padding-left: 1.3rem; }
 .composer { border-top: 1px solid var(--line); padding: .85rem 1.4rem 1rem; }
 .follow-up { margin-bottom: .6rem; }
 .composer-row { margin-top: 0; }
