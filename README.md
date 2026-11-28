@@ -25,15 +25,23 @@ An instruction such as â€œask the student how they weighted their observationsâ€
 - As a student, I want to download all my practical-session assignments from Moodle into a folder on my computer so I can work on the files locally.
 - As a student, I want written lecture notes so I can review the material in a format that is easier for me to use.
 - As a student, I want answers grounded in my course materials so I can check an explanation against what my instructor taught.
+- As a student, I want to see all my upcoming deadlines from university systems in one list so I can submit my assignments on time.
+- As a student, I want to sync my coursework with my calendar so I can plan when to work on each assignment.
 
 ### Instructor
 
 - As an instructor, I want to set an assignment's assistance level to hints and feedback so students work through the task themselves and the agent is instructed to withhold complete solutions.
 - As an instructor, I want to see the questions students ask and the specific errors they make on problem sets so I can plan my next class around the concepts they find difficult.
+- As an instructor, I want to configure the harness separately for each course so the agent supports the way I teach that subject.
+- As an instructor, I want to choose which tools the agent can use for each assignment so I can define how students may use it to complete the work.
+- As an instructor, I want to connect the agent to specialized Model Context Protocol (MCP) servers so students can use tools specific to my discipline.
+- As an instructor, I want anonymized statistics by topic so I can see which concepts students find most difficult.
 
 ### University
 
 - As a university administrator, I want to assign AI configurations by role and course so students, instructors, researchers, and staff get the appropriate models, tools, data access, and usage limits for their work.
+- As a university administrator, I want the university to pay centrally for AI model usage so students can use the platform without buying individual subscriptions.
+- As a university administrator, I want to allocate the computing budget across faculties, courses, and research groups so I can keep spending under control.
 
 ## References
 
