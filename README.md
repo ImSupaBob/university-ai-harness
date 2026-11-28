@@ -1,5 +1,19 @@
 # University AI Harness
 
+## Run the hackathon demo
+
+With Node.js 24 installed, run `npm start` and open [the demo](http://localhost:3000). Run `npm test` for the acceptance checks. The app has no package dependencies.
+
+Set `TELIT_API_KEY` in the server environment or in a local `.env` file to use the university's `deepseek-v4.1-flash` model. Without a key, the local demo model supports the walkthrough. The header shows the active mode. Each attempted model request consumes one unit of the simulated course allowance. Restart the server to reset the test data.
+
+1. Sign in as **Alex Morgan**. Assign the Statistics profile to both course roles.
+2. Sign in as **Dr. Elena Novak**. Enable the calculator for the lecture and disable it for the lab, saving each activity.
+3. Keep the instructor session open. Sign in as **Sam Rivera** in a separate browser profile or private window. In the lecture, select **Show me a worked example** and send it. Open its citation, then switch to the lab and submit the suggested attempt. Try `Read official-solution.` and `Search normalized-weight checkpoint.`
+4. Release the solution for Sam from the instructor's lab settings. In Sam's existing session, send `Compare my attempt with the official solution.` Repeat the direct read and search. Withdraw the solution and retry both. **Jamie Chen** is the test account without course access.
+5. Open **Lab summary** as the instructor. To check exhaustion, set the remaining course allowance to one request as Alex, then send two messages as Sam.
+
+See [SPEC.md](SPEC.md) for the full walkthrough and acceptance checks.
+
 ## The idea
 
 **The activity determines how the AI can help.** A student would open a lecture, lab, or assignment in Moodle and ask for help right there. The platform would use the student's role, the course, the activity, and its current rules to assemble the *agent harness* automatically. This is the environment that determines which sources the model can read, which tools it can use, and what kind of help it should offer. Moving to another activity would update that environment without asking the student to choose an agent.
