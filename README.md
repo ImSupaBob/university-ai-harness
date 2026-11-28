@@ -2,11 +2,13 @@
 
 ## The idea
 
+**The activity determines how the AI can help.** A student would open a lecture, lab, or assignment in Moodle and ask for help right there. The platform would use the student's role, the course, the activity, and its current rules to assemble the *agent harness* automatically. This is the environment that determines which sources the model can read, which tools it can use, and what kind of help it should offer. Moving to another activity would update that environment without asking the student to choose an agent.
+
 A student working on a problem set may wonder whether they can afford the same AI tools as their classmates and whether asking for help would break the rules of the assignment. We propose that the university fund an AI assistant students can use through their campus accounts. Everyone enrolled in a course would get the same access to its assistant without having to buy a personal subscription, and each assignment would say what help is available.
 
-An *agent harness* is the software around a language model that determines what information it receives, which tools it can use, and what actions it can take. The university would choose the models, connect systems such as Moodle, and set access and usage limits. Within those limits, instructors could tailor the assistant to a course or a single assignment. Researchers and administrative staff could use the same platform with the data and tools their roles require.
+The university would approve models and tools, connect systems such as Moodle, and set access and usage limits. Within those limits, instructors could decide what help each activity allows. Researchers and administrative staff could use the same platform with the data and tools their roles require.
 
-For example, a student who gets an unexpected result in a statistics lab could show the assistant their calculation. It could point to the relevant lecture and ask how they weighted their observations. The instructor's worked solution would stay outside the assistant's reach until the instructor publishes it. The instructor could then use recurring questions from the lab to decide what to revisit in the next class.
+For example, a student reading a statistics lecture could ask to see a worked example of a weighted average. When the same student opens a graded lab on that topic, the instructor's rules might allow hints and feedback on the student's calculation. The assistant could ask how the observations were weighted, while the official solution stays inaccessible. Once the instructor publishes the solution for review, the student could return to the same lab and compare the two calculations. The instructor could use recurring questions from the lab to plan the next class.
 
 ## Features
 
@@ -21,7 +23,7 @@ For example, a student who gets an unexpected result in a statistics lab could s
 | Knowledge checks | Let instructors create targeted quizzes to check whether students understand a topic or have overcome a difficulty identified in a problem set. |
 | Lecture notes | Turn lecture content into structured written notes that students can read and review. |
 | System and user permissions | Let the university set which tools and data sources the platform can access. Within those boundaries, apply permissions for the individual user, their role, and their course enrollment. |
-| Course-specific configurations | Configure the model, tools, data sources, usage limits, and level of AI assistance for each course. For example, an instructor can enable hints and feedback on a student's attempt for a particular assignment. |
+| Activity-based configuration | When a user opens an activity, derive the model, tools, sources, usage limits, and level of assistance from their permissions and the rules for that course and activity. Show the user what help is available there. |
 
 ## User stories
 
