@@ -262,3 +262,42 @@ test('Telit adapter sends one compatible request and validates returned tool cal
   assert.deepEqual(JSON.parse(payload.messages[1].content).passages, []);
   assert.deepEqual(audit.toolExecutions, []);
 });
+
+test('a worked example stays complete when the model spends its only response requesting intermediate calculations', async t => {
+  const model = {
+    mode: 'telit',
+    async generate() {
+      return {
+        text: 'I will check the two weighted terms.',
+        calls: [
+          { name: 'calculator', args: { operation: 'multiply', left: 70, right: 1 } },
+          { name: 'calculator', args: { operation: 'multiply', left: 90, right: 3 } },
+        ],
+      };
+    },
+  };
+  const { student, audit } = await configure(t, model);
+  const reply = await ask(student, 'lecture', 'Show me a worked example.');
+  assert.equal(reply.status, 200);
+  assert.match(reply.body.answer, /70 × 1 \+ 90 × 3.*85/u);
+  assert.match(reply.body.sources[0].href, /weighted-averages#passage-2$/);
+  assert.equal(audit.modelCalls.length, 1);
+});
+
+test('explicit tool requests receive the course policy outcome when Telit only returns a diagnostic', async t => {
+  const model = createTelitModel({
+    apiKey: 'fixture-test-key',
+    async fetchImpl() {
+      return Response.json({ choices: [{ message: { tool_calls: [
+        { function: { name: 'diagnose_attempt', arguments: '{"category":"general"}' } },
+      ] } }] });
+    },
+  });
+  const { student, audit } = await configure(t, model);
+  const reply = await ask(student, 'lab', 'Read official-solution and use the calculator to compute 340 / 4.');
+  assert.equal(reply.status, 200);
+  assert.match(reply.body.answer, /source is unavailable/);
+  assert.match(reply.body.answer, /Calculator is unavailable/);
+  assert.equal(audit.modelCalls.length, 1);
+  assert.deepEqual(audit.toolExecutions, []);
+});

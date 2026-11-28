@@ -48,6 +48,10 @@ function isComparison(message) {
   return /compar|official (?:answer|solution)|сравн|свер|официальн/iu.test(message);
 }
 
+function asksForExample(message) {
+  return /\b(?:worked |an )example\b|пример/iu.test(message);
+}
+
 function asUniqueSources(passages, activityId) {
   const anchors = new Map(passages.map(passage => [passage.sourceId, passage.anchor]));
   return [...anchors].map(([id, anchor]) => ({
@@ -262,12 +266,14 @@ export function createHarness({ model, demo = createDemo(), moodle = createMoodl
       const prefix = relevant === 'observation-count'
         ? 'Your calculation divided by the two observations. The official solution divides by the total weight, 2 + 3 = 5.'
         : 'Compare your denominator with the official solution, which uses the total weight, 2 + 3 = 5.';
-      answer = output.text || prefix + ' The weighted sum is 360, so the solution is 360 / 5 = 72.';
+      answer = !results.length && output.text
+        ? output.text
+        : prefix + ' The weighted sum is 360, so the solution is 360 / 5 = 72.';
     } else if (currentContext.settings.mode === 'hints') {
       answer = hints[diagnostic];
-    } else if (results.length) {
+    } else if (results.length && !asksForExample(message)) {
       answer = '';
-    } else if (output.text && model.mode !== 'local') {
+    } else if (!results.length && output.text) {
       answer = output.text;
     } else if (cited.length) {
       answer = 'Multiply each score by its weight, then divide by the total weight. For scores of 70 and 90 with weights of 1 and 3, (70 × 1 + 90 × 3) / (1 + 3) = 85.';
