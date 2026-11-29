@@ -1,0 +1,289 @@
+import { parse as parseYaml } from "yaml";
+import { z } from "zod";
+import { accessSpec, agentConfig, blankAgent, decision, id, label, modelSpec, toolKey, type Account, type AgentConfig, type ModelProfile, type Policy } from "../shared/contracts.js";
+import { audit, json, transaction, type Database, type Tx } from "./db.js";
+import type { Connections } from "./connections.js";
+import { HttpError, invalid, missing } from "./http-errors.js";
+import { fingerprint, listMcpTools, toolFingerprint, withMcp } from "./providers.js";
+import { workspaceTool, workspaceTools } from "./workspace.js";
+
+export type StoredTool = {
+  key: string; label: string; description: string; enabled: boolean; fingerprint: string;
+  schema: Record<string, unknown>; read_only: boolean; policy: Policy | null; connection: string | null;
+  remote_name: string | null;
+};
+export type Skill = { id: string; name: string; description: string; revision: number; instructions: string; files: Record<string, string>; created_at: string };
+export type Snapshot = { config: AgentConfig; models: ModelProfile[]; tools: StoredTool[] };
+type ModelRow = { id: string; spec: Omit<ModelProfile, "id" | "enabled">; enabled: boolean };
+export type AgentRow = { id: string; draft: AgentConfig; draft_revision: number; published_id: string | null; access_mode: "all" | "selected" };
+const safeReference = /^references\/(?:[\w-]+\/)*[\w.-]+\.(?:md|txt)$/;
+const rank: Record<Policy, number> = { allow: 0, approval: 1, deny: 2 };
+const timeSchema = { type: "object", properties: {}, additionalProperties: false };
+const modelFromRow = ({ id, spec, enabled }: ModelRow): ModelProfile => ({ id, ...spec, enabled });
+const toolSelect = "SELECT t.key,t.label,t.description,t.fingerprint,t.schema,t.read_only,t.policy,t.remote_name,s.connection,(t.enabled AND coalesce(s.enabled,true)) AS enabled FROM tools t LEFT JOIN mcp_servers s ON s.id=t.server_id";
+
+export function effectivePolicy(tool: StoredTool, agentPolicy?: Policy): Policy {
+  if (!tool.enabled) return "deny";
+  const global = tool.policy ?? (tool.read_only ? "allow" : "approval");
+  return agentPolicy && rank[agentPolicy] > rank[global] ? agentPolicy : global;
+}
+
+export class Catalog {
+  constructor(private db: Database, public connections: Connections) {}
+
+  async seed(bashAvailable = false) {
+    await this.db.query(
+      "INSERT INTO tools(key,label,description,schema,fingerprint,read_only) VALUES ('builtin:current_time','Current time','Returns the current UTC date and time.',$1,$2,true) ON CONFLICT DO NOTHING",
+      [json(timeSchema), fingerprint(timeSchema)],
+    );
+    for (const [name, tool] of Object.entries(workspaceTools)) {
+      await this.db.query(`
+        INSERT INTO tools(key,label,description,schema,fingerprint,read_only,enabled)
+        VALUES($1,$2,$3,$4,$5,$6,$7)
+        ON CONFLICT(key) DO UPDATE SET label=excluded.label,description=excluded.description,
+          schema=excluded.schema,fingerprint=excluded.fingerprint,read_only=excluded.read_only,enabled=excluded.enabled`,
+        ["builtin:" + name, tool.label, tool.description, json(tool.schema), fingerprint(tool.schema), tool.readOnly, name !== "bash" || bashAvailable],
+      );
+    }
+  }
+
+  async models(client: Database | Tx = this.db) {
+    return (await client.query<ModelRow>("SELECT id,spec,enabled FROM models ORDER BY spec->>'label',id")).rows.map(modelFromRow);
+  }
+
+  async addModel(actor: string, body: unknown) {
+    const spec = modelSpec.parse(body);
+    this.connections.get(spec.connection, "model");
+    const { rows: [row] } = await this.db.query<ModelRow>("INSERT INTO models(spec) VALUES($1) RETURNING *", [json(spec)]);
+    await audit(this.db, actor, row.id, "model.created");
+    return modelFromRow(row);
+  }
+
+  async setModel(actor: string, model: string, body: unknown) {
+    const { enabled } = z.object({ enabled: z.boolean() }).parse(body);
+    const result = await this.db.query("UPDATE models SET enabled=$2 WHERE id=$1", [id.parse(model), enabled]);
+    if (!result.rowCount) throw missing("Model not found.");
+    await audit(this.db, actor, model, enabled ? "model.enabled" : "model.disabled");
+    return { ok: true };
+  }
+
+  async modelEnabled(model: string) {
+    return (await this.db.query("SELECT 1 FROM models WHERE id=$1 AND enabled", [model])).rowCount === 1;
+  }
+
+  async servers() {
+    return (await this.db.query("SELECT id,label,connection,enabled FROM mcp_servers ORDER BY label")).rows;
+  }
+
+  async addServer(actor: string, body: unknown) {
+    const { label: title, connection } = z.object({ label, connection: z.string().min(1).max(100) }).parse(body);
+    this.connections.get(connection, "mcp");
+    const { rows: [server] } = await this.db.query("INSERT INTO mcp_servers(label,connection) VALUES($1,$2) ON CONFLICT(connection) DO NOTHING RETURNING *", [title, connection]);
+    if (!server) throw new HttpError(409, "connection_registered", "This connection is already registered.");
+    await audit(this.db, actor, server.id, "mcp.created");
+    return server;
+  }
+
+  async setServer(actor: string, server: string, body: unknown) {
+    const { enabled } = z.object({ enabled: z.boolean() }).parse(body);
+    const result = await this.db.query("UPDATE mcp_servers SET enabled=$2 WHERE id=$1", [id.parse(server), enabled]);
+    if (!result.rowCount) throw missing("MCP server not found.");
+    await audit(this.db, actor, server, enabled ? "mcp.enabled" : "mcp.disabled");
+    return { ok: true };
+  }
+
+  async syncServer(actor: string, server: string) {
+    const { rows: [remote] } = await this.db.query<{ connection: string; label: string }>("SELECT connection,label FROM mcp_servers WHERE id=$1", [id.parse(server)]);
+    if (!remote) throw missing("MCP server not found.");
+    const signal = AbortSignal.timeout(20_000);
+    let discovered;
+    try {
+      discovered = await withMcp(this.connections, remote.connection, signal, (client) => listMcpTools(client, signal));
+    } catch {
+      throw new HttpError(502, "mcp_unavailable", "The MCP server did not return a usable tool catalog.");
+    }
+    await transaction(this.db, async (client) => {
+      await client.query("SELECT 1 FROM mcp_servers WHERE id=$1 FOR UPDATE", [server]);
+      await client.query("UPDATE tools SET enabled=false WHERE server_id=$1", [server]);
+      for (const tool of discovered) {
+        const key = "mcp:" + server + ":" + fingerprint(tool.name).slice(0, 24);
+        await client.query(`
+          INSERT INTO tools(key,server_id,remote_name,label,description,schema,fingerprint)
+          VALUES($1,$2,$3,$4,$5,$6,$7)
+          ON CONFLICT(key) DO UPDATE SET label=excluded.label, description=excluded.description,
+            schema=excluded.schema, enabled=true,
+            read_only=CASE WHEN tools.fingerprint=excluded.fingerprint THEN tools.read_only ELSE false END,
+            policy=CASE WHEN tools.fingerprint=excluded.fingerprint OR tools.policy='deny' THEN tools.policy ELSE NULL END,
+            fingerprint=excluded.fingerprint`,
+          [key, server, tool.name, remote.label + " / " + tool.name, (tool.description ?? "").slice(0, 2000), json(tool.inputSchema), toolFingerprint(tool)],
+        );
+      }
+      await audit(client, actor, server, "mcp.synced", { tools: discovered.length });
+    });
+    return { count: discovered.length };
+  }
+
+  async tools(client: Database | Tx = this.db) {
+    return (await client.query<StoredTool>(toolSelect + " ORDER BY t.label")).rows;
+  }
+
+  async liveTool(key: string) {
+    return (await this.db.query<StoredTool>(toolSelect + " WHERE t.key=$1", [key])).rows[0];
+  }
+
+  async setTool(actor: string, key: string, body: unknown) {
+    const input = z.object({ policy: decision.nullable(), readOnly: z.boolean() }).parse(body);
+    const builtin = workspaceTool(key);
+    if (builtin) input.readOnly = workspaceTools[builtin].readOnly;
+    return transaction(this.db, async (client) => {
+      const { rowCount } = await client.query("UPDATE tools SET policy=$2,read_only=$3 WHERE key=$1 AND enabled", [toolKey.parse(key), input.policy, input.readOnly]);
+      if (!rowCount) throw missing("Available tool not found.");
+      await audit(client, actor, key, "tool.policy_changed", input);
+      return { ok: true };
+    });
+  }
+
+  async skills() {
+    return (await this.db.query("SELECT id,name,description,revision,created_at FROM skills ORDER BY name,revision DESC")).rows;
+  }
+
+  async loadSkills(ids: string[]) {
+    const { rows } = await this.db.query<Skill>("SELECT * FROM skills WHERE id=ANY($1::uuid[])", [ids]);
+    return ids.flatMap((id) => rows.filter((row) => row.id === id));
+  }
+
+  async addSkill(actor: string, body: unknown) {
+    const input = z.object({ markdown: z.string().max(24000), files: z.array(z.object({ path: z.string().max(180), text: z.string().max(24000) })).max(12) }).parse(body);
+    const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)([\s\S]*)$/.exec(input.markdown);
+    if (!match) throw invalid("SKILL.md needs YAML front matter and Markdown instructions.");
+    let metadata;
+    try {
+      metadata = parseYaml(match[1], { maxAliasCount: 0 });
+    } catch {
+      throw invalid("The SKILL.md front matter is invalid.");
+    }
+    const { name, description } = z.object({
+      name: z.string().max(64).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/), description: z.string().trim().min(1).max(1024),
+    }).parse(metadata);
+    const files = Object.fromEntries(input.files.map(({ path, text }) => {
+      if (!safeReference.test(path) || path.split("/").some((segment) => segment === "." || segment === "..")) throw invalid("Use a relative .md or .txt file under references/.");
+      return [path, text];
+    }));
+    if (!match[2].trim() || Object.keys(files).length !== input.files.length) throw invalid("Add instructions and give reference files unique paths.");
+    return transaction(this.db, async (client) => {
+      await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 743617))", [name]);
+      const { rows: [skill] } = await client.query(
+        "INSERT INTO skills(name,revision,description,instructions,files) SELECT $1,coalesce(max(revision),0)+1,$2,$3,$4 FROM skills WHERE name=$1 RETURNING id,name,revision,description,created_at",
+        [name, description, match[2], json(files)],
+      );
+      await audit(client, actor, skill.id, "skill.created", { name, revision: skill.revision });
+      return skill;
+    });
+  }
+
+  async agent(agent: string, client: Database | Tx = this.db, lock = false) {
+    const { rows: [row] } = await client.query<AgentRow>("SELECT id,draft,draft_revision,published_id,access_mode FROM agents WHERE id=$1" + (lock ? " FOR UPDATE" : ""), [id.parse(agent)]);
+    if (!row) throw missing("Agent not found.");
+    return row;
+  }
+
+  async adminAgents() {
+    return (await this.db.query("SELECT a.id,a.draft->>'label' AS label,a.published_id,v.version FROM agents a LEFT JOIN agent_versions v ON v.id=a.published_id ORDER BY a.created_at DESC")).rows;
+  }
+
+  async agentDetails(agent: string) {
+    const row = await this.agent(agent);
+    const versions = await this.db.query("SELECT id,version,created_at,snapshot->'config'->>'label' AS label FROM agent_versions WHERE agent_id=$1 ORDER BY version DESC", [agent]);
+    const access = await this.db.query<{ account_id: string }>("SELECT account_id FROM agent_access WHERE agent_id=$1", [agent]);
+    return { ...row, versions: versions.rows, access: { mode: row.access_mode, userIds: access.rows.map(({ account_id }) => account_id) } };
+  }
+
+  async createAgent(actor: string, body: unknown) {
+    const input = z.object({ label }).parse(body);
+    return transaction(this.db, async (client) => {
+      const { rows: [agent] } = await client.query<AgentRow>("INSERT INTO agents(draft) VALUES($1) RETURNING *", [json({ ...blankAgent, label: input.label })]);
+      await audit(client, actor, agent.id, "agent.created");
+      return agent;
+    });
+  }
+
+  async saveDraft(actor: string, agent: string, body: unknown) {
+    const input = z.object({ config: agentConfig, revision: z.number().int().positive() }).parse(body);
+    const result = await this.db.query<{ draft_revision: number }>(
+      "UPDATE agents SET draft=$2,draft_revision=draft_revision+1 WHERE id=$1 AND draft_revision=$3 RETURNING draft_revision",
+      [id.parse(agent), json(input.config), input.revision],
+    );
+    if (!result.rowCount) throw new HttpError(409, "draft_conflict", "The draft changed. Reload the agent before saving.");
+    await audit(this.db, actor, agent, "agent.draft_saved");
+    return result.rows[0];
+  }
+
+  async snapshot(config: AgentConfig, client: Database | Tx = this.db): Promise<Snapshot> {
+    if (!config.instructions || config.routes.length === 0) throw invalid("Add instructions and at least one model.");
+    const selections = [config.routes, config.tools.map(({ key }) => key), config.skills];
+    if (selections.some((entries) => new Set(entries).size !== entries.length)) throw invalid("Remove duplicate models, tools or Skills.");
+    const models = await this.models(client);
+    const tools = await this.tools(client);
+    const chosenModels = config.routes.map((id) => models.find((model) => model.id === id && model.enabled));
+    const chosenTools = config.tools.map(({ key }) => tools.find((tool) => tool.key === key && tool.enabled));
+    const skills = await client.query<{ name: string }>("SELECT name FROM skills WHERE id=ANY($1::uuid[])", [config.skills]);
+    if (chosenModels.some((model) => !model) || chosenTools.some((tool) => !tool) || skills.rowCount !== config.skills.length) throw invalid("Choose only available models, tools and Skills.");
+    if (new Set(skills.rows.map(({ name }) => name)).size !== config.skills.length) throw invalid("Choose a single revision per Skill.");
+    if ((chosenTools.length || config.skills.length) && !chosenModels.some((model) => model?.supportsTools)) throw invalid("Add a model that supports tool calls.");
+    return { config, models: chosenModels as ModelProfile[], tools: chosenTools as StoredTool[] };
+  }
+
+  async publish(actor: string, agent: string) {
+    return transaction(this.db, async (client) => {
+      const row = await this.agent(agent, client, true);
+      const snapshot = await this.snapshot(row.draft, client);
+      const { rows: [version] } = await client.query(
+        "INSERT INTO agent_versions(agent_id,version,snapshot) SELECT $1,coalesce(max(version),0)+1,$2 FROM agent_versions WHERE agent_id=$1 RETURNING id,version",
+        [agent, json(snapshot)],
+      );
+      await client.query("UPDATE agents SET published_id=$2 WHERE id=$1", [agent, version.id]);
+      await audit(client, actor, agent, "agent.published", { version: version.version, id: version.id });
+      return version;
+    });
+  }
+
+  async rollback(actor: string, agent: string, version: string) {
+    return transaction(this.db, async (client) => {
+      await this.agent(agent, client, true);
+      const result = await client.query("UPDATE agents SET published_id=$2 WHERE id=$1 AND EXISTS(SELECT 1 FROM agent_versions WHERE agent_id=$1 AND id=$2)", [agent, id.parse(version)]);
+      if (!result.rowCount) throw missing("Published version not found.");
+      await audit(client, actor, agent, "agent.rolled_back", { id: version });
+      return { ok: true };
+    });
+  }
+
+  async setAccess(actor: string, agent: string, body: unknown) {
+    const input = accessSpec.parse(body);
+    const selected = input.mode === "selected" ? [...new Set(input.userIds)] : [];
+    return transaction(this.db, async (client) => {
+      await this.agent(agent, client, true);
+      const found = await client.query("SELECT 1 FROM accounts WHERE id=ANY($1::uuid[])", [selected]);
+      if (found.rowCount !== selected.length) throw invalid("An account in the selection is unavailable.");
+      await client.query("UPDATE agents SET access_mode=$2 WHERE id=$1", [agent, input.mode]);
+      await client.query("DELETE FROM agent_access WHERE agent_id=$1", [agent]);
+      await client.query("INSERT INTO agent_access(agent_id,account_id) SELECT $1,unnest($2::uuid[])", [agent, selected]);
+      await audit(client, actor, agent, "agent.access_changed", { mode: input.mode, accounts: selected.length });
+      return { ok: true };
+    });
+  }
+
+  async published(account: Account) {
+    return (await this.db.query(
+      "SELECT a.id,v.snapshot->'config'->>'label' AS label,v.snapshot->'config'->>'description' AS description FROM agents a JOIN agent_versions v ON v.id=a.published_id WHERE a.access_mode='all' OR EXISTS(SELECT 1 FROM agent_access WHERE agent_id=a.id AND account_id=$1) ORDER BY label",
+      [account.id],
+    )).rows;
+  }
+
+  async canRun(account: string, agent: string, preview: boolean, client: Database | Tx = this.db) {
+    const found = await client.query(
+      "SELECT 1 FROM accounts u JOIN agents a ON a.id=$2 WHERE u.id=$1 AND u.active AND CASE WHEN $3::boolean THEN u.role='admin' ELSE a.published_id IS NOT NULL AND (a.access_mode='all' OR EXISTS(SELECT 1 FROM agent_access WHERE agent_id=a.id AND account_id=u.id)) END",
+      [account, agent, preview],
+    );
+    return found.rowCount === 1;
+  }
+}
