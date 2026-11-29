@@ -5,9 +5,9 @@ import { api, displayDate, errorText } from "./api";
 import { Empty, Link, Notice, navigate } from "./ui";
 import { WorkspacePanel } from "./workspace";
 
-export type ConversationSummary = { id: string; agent_id: string; label: string; preview: boolean; updated_at: string };
+export type ConversationSummary = { id: string; agent_id: string; course_id: string | null; label: string; preview: boolean; updated_at: string };
 type Run = { id: string; status: RunStatus; reason: string | null; pending: PendingApproval | null };
-type Conversation = ConversationSummary & { messages: { id: string; role: "user" | "assistant"; content: string }[]; latestRun: Run | null; canRun: boolean; workspaceEnabled: boolean };
+type Conversation = ConversationSummary & { courseTitle: string | null; messages: { id: string; role: "user" | "assistant"; content: string }[]; latestRun: Run | null; canRun: boolean; workspaceEnabled: boolean };
 const explanations: Record<string, string> = {
   time_budget_reached: "The run reached its active time limit.",
   token_budget_reached: "The run reached its generation limit.",
@@ -31,7 +31,7 @@ function RunNotice({ run }: { run: Run | null }) {
   </Notice>;
 }
 
-export function Chat({ id }: { id: string }) {
+export function Chat({ id, teaching }: { id: string; teaching: boolean }) {
   const [conversation, setConversation] = useState<Conversation | null>(null);
   const [history, setHistory] = useState<ConversationSummary[]>([]);
   const [input, setInput] = useState("");
@@ -41,6 +41,7 @@ export function Chat({ id }: { id: string }) {
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [creating, setCreating] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const stream = useRef<EventSource | null>(null);
   const lastRequest = useRef<{ text: string; id: string } | null>(null);
@@ -160,7 +161,7 @@ export function Chat({ id }: { id: string }) {
     try {
       if (action === "delete") {
         await api(base, "DELETE");
-        navigate(conversation?.preview ? "/admin" : "/");
+        navigate(conversation?.preview ? teaching ? "/teacher/agents" : "/admin" : "/");
       } else if (run && action === "cancel") {
         await api("/runs/" + run.id + "/cancel", "POST");
       } else if (run && pending) {
@@ -174,16 +175,34 @@ export function Chat({ id }: { id: string }) {
     }
   }
 
+  async function newChat() {
+    if (!conversation?.canRun || creating) return;
+    setCreating(true);
+    setError("");
+    try {
+      const next = await api<ConversationSummary>("/conversations", "POST", { agentId: conversation.agent_id, courseId: conversation.course_id, preview: conversation.preview });
+      if (mounted.current) navigate("/chat/" + next.id);
+    } catch (failure) {
+      if (mounted.current) setError(errorText(failure));
+    } finally {
+      if (mounted.current) setCreating(false);
+    }
+  }
+
   return <div className="chat-layout page">
     <aside className="chat-sidebar">
-      <Link className="back" href={conversation?.preview ? "/admin/agents/" + conversation.agent_id : "/"}>← {conversation?.preview ? "Agent settings" : "Agent catalog"}</Link>
-      <h2>{conversation?.preview ? "Test conversations" : "Conversations"}</h2>
-      <ul className="list compact">{history.map((entry) => <li key={entry.id}><Link aria-current={entry.id === id ? "page" : undefined} href={"/chat/" + entry.id}><strong>{entry.label}</strong><span>{displayDate(entry.updated_at)}</span></Link></li>)}</ul>
+      <div className="chat-sidebar-context">
+        <Link className="back" href={conversation?.preview ? (teaching ? "/teacher/agents/" : "/admin/agents/") + conversation.agent_id : "/chat"}>← {conversation?.preview ? "Agent settings" : "All conversations"}</Link>
+        {conversation && <p>{conversation.courseTitle ?? conversation.label}</p>}
+      </div>
+      {conversation?.canRun && <button className="secondary full" disabled={creating} onClick={() => void newChat()}>{creating ? "Opening…" : "+ New chat"}</button>}
+      <h2>{conversation?.preview ? "Test conversations" : conversation?.course_id ? "Subject chats" : "Conversations"}</h2>
+      <ul className="list compact">{history.filter((entry) => !conversation?.course_id || entry.course_id === conversation.course_id).map((entry) => <li key={entry.id}><Link aria-current={entry.id === id ? "page" : undefined} href={"/chat/" + entry.id}><strong>{entry.label}</strong><time dateTime={entry.updated_at}>{displayDate(entry.updated_at)}</time></Link></li>)}</ul>
     </aside>
     <section className="chat-main" aria-label="Chat">
       <div className="chat-heading">
-        <div><h1>{conversation?.label ?? "Conversation"}</h1>{conversation?.preview && <span className="pill amber">Draft preview</span>}</div>
-        {conversation && <button className="ghost" disabled={busy} onClick={() => setConfirmDelete(!confirmDelete)}>Delete chat</button>}
+        <div className="chat-title"><h1>{conversation?.label ?? "Conversation"}</h1>{conversation?.preview && <span className="pill amber">Draft preview</span>}</div>
+        {conversation && <button disabled={busy || creating} aria-expanded={confirmDelete} onClick={() => setConfirmDelete(!confirmDelete)}>Delete chat</button>}
       </div>
       {confirmDelete && <div className="notice warning">
         <strong>Delete this conversation and its messages?</strong>
@@ -211,13 +230,14 @@ export function Chat({ id }: { id: string }) {
       </div>
       {conversation && <form className="composer" onSubmit={submit}>
         {!conversation.canRun && <Notice>This agent is no longer available to your account.</Notice>}
-        <label htmlFor="chat-message">Message</label>
-        <textarea id="chat-message" rows={3} value={input} onChange={(event) => setInput(event.target.value)} maxLength={12000} placeholder="Write a message…" disabled={!conversation.canRun} onKeyDown={(event) => {
-          if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) event.currentTarget.form?.requestSubmit();
-        }} />
-        <div className="composer-actions"><small>Ctrl / ⌘ + Enter to send</small>
-          {live ? <button type="button" disabled={busy} onClick={() => void control("cancel")}>Stop run</button> : <button className="primary" disabled={busy || !input.trim() || !conversation.canRun}>Send message</button>}
+        <div className="composer-input">
+          <textarea aria-label="Message" aria-describedby="composer-shortcut" rows={1} value={input} onChange={(event) => setInput(event.target.value)} maxLength={12000} placeholder="Write a message…" disabled={!conversation.canRun} onKeyDown={(event) => {
+            if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) event.currentTarget.form?.requestSubmit();
+          }} />
+          {live ? <button type="button" disabled={busy} onClick={() => void control("cancel")}>Stop run</button>
+            : <button type="submit" className="primary" aria-label="Send message" disabled={busy || !input.trim() || !conversation.canRun}>Send <span aria-hidden="true">↑</span></button>}
         </div>
+        <small id="composer-shortcut">Ctrl / ⌘ + Enter to send</small>
       </form>}
     </section>
   </div>;

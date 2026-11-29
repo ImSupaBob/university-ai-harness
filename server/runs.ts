@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { id, type Account, type PendingApproval, type RunEvent, type RunStatus } from "../shared/contracts.js";
-import { type Catalog, type Snapshot } from "./catalog.js";
+import { runAccess, teachingConfigAllowed, type Catalog, type Snapshot } from "./catalog.js";
 import { audit, json, transaction, type Database, type Tx } from "./db.js";
 import { HttpError, invalid, missing } from "./http-errors.js";
 import type { ModelMessage, ToolCall } from "./providers.js";
@@ -18,7 +18,7 @@ export type Run = {
   id: string; conversation_id: string; owner_id: string; agent_id: string; version_id: string | null;
   preview: boolean; status: RunStatus; snapshot: Snapshot; state: RunState; pending: PendingApproval | null; reason: string | null;
 };
-export type Conversation = { id: string; agent_id: string; label: string; preview: boolean; updated_at: string };
+export type Conversation = { id: string; agent_id: string; course_id: string | null; label: string; preview: boolean; updated_at: string };
 const live = ["queued", "running", "waiting"];
 const publicRun = "id,status,pending - 'signature' AS pending,reason,created_at,updated_at";
 
@@ -31,14 +31,15 @@ export class Runs {
 
   async conversations(user: Account, preview: boolean) {
     return (await this.db.query<Conversation>(
-      "SELECT id,agent_id,label,preview,updated_at FROM conversations WHERE owner_id=$1 AND preview=$2 ORDER BY updated_at DESC LIMIT 100", [user.id, preview],
+      "SELECT id,agent_id,course_id,label,preview,updated_at FROM conversations WHERE owner_id=$1 AND preview=$2 ORDER BY updated_at DESC LIMIT 100", [user.id, preview],
     )).rows;
   }
 
   async createConversation(user: Account, body: unknown) {
-    const input = z.object({ agentId: id, preview: z.boolean().default(false) }).parse(body);
+    const input = z.object({ agentId: id, courseId: id.nullish(), preview: z.boolean().default(false) }).parse(body);
+    if (input.preview && input.courseId) throw invalid("Test conversations are separate from course conversations.");
     return transaction(this.db, async (client) => {
-      if (!await this.catalog.canRun(user.id, input.agentId, input.preview, client)) throw missing("Agent unavailable.");
+      if (!await this.catalog.canRun(user.id, input.agentId, input.preview, client, input.courseId)) throw missing("Agent unavailable.");
       const agent = await this.catalog.agent(input.agentId, client);
       let title = agent.draft.label;
       if (!input.preview) {
@@ -46,16 +47,17 @@ export class Runs {
         title = published.label;
       }
       const { rows: [conversation] } = await client.query<Conversation>(
-        "INSERT INTO conversations(agent_id,owner_id,label,preview) VALUES($1,$2,$3,$4) RETURNING id,agent_id,label,preview,updated_at",
-        [agent.id, user.id, title, input.preview],
+        "INSERT INTO conversations(agent_id,owner_id,label,preview,course_id) VALUES($1,$2,$3,$4,$5) RETURNING id,agent_id,course_id,label,preview,updated_at",
+        [agent.id, user.id, title, input.preview, input.courseId ?? null],
       );
       return conversation;
     });
   }
 
   async conversation(user: Account, conversation: string) {
-    const { rows: [found] } = await this.db.query<Conversation>(
-      "SELECT id,agent_id,label,preview,updated_at FROM conversations WHERE id=$1 AND owner_id=$2", [id.parse(conversation), user.id],
+    const { rows: [found] } = await this.db.query<Conversation & { courseTitle: string | null }>(
+      `SELECT h.id,h.agent_id,h.course_id,h.label,h.preview,h.updated_at,c.title AS "courseTitle"
+      FROM conversations h LEFT JOIN courses c ON c.id=h.course_id WHERE h.id=$1 AND h.owner_id=$2`, [id.parse(conversation), user.id],
     );
     if (!found) throw missing("Conversation not found.");
     const messages = await this.db.query("SELECT * FROM (SELECT id,role,content,created_at FROM messages WHERE conversation_id=$1 ORDER BY id DESC LIMIT 200) tail ORDER BY id", [conversation]);
@@ -67,7 +69,7 @@ export class Runs {
       WHERE c.id=$1`, [conversation]);
     return {
       ...found, messages: messages.rows, latestRun: run ?? null,
-      canRun: await this.catalog.canRun(user.id, found.agent_id, found.preview),
+      canRun: await this.catalog.canContinue(found.id),
       workspaceEnabled: !!(project?.has_files || project?.tools?.some(({ key }) => workspaceTool(key))),
     };
   }
@@ -87,7 +89,7 @@ export class Runs {
     return transaction(this.db, async (client) => {
       const { rows: [found] } = await client.query<Conversation>("SELECT id,agent_id,preview FROM conversations WHERE id=$1 AND owner_id=$2 FOR UPDATE", [id.parse(conversation), user.id]);
       if (!found) throw missing("Conversation not found.");
-      if (!await this.catalog.canRun(user.id, found.agent_id, found.preview, client)) throw new HttpError(403, "agent_unavailable", "Your access to this agent has changed.");
+      if (!await this.catalog.canContinue(found.id, client)) throw new HttpError(403, "agent_unavailable", "Your access to this agent has changed.");
       const duplicate = await client.query<{ id: string }>("SELECT id FROM runs WHERE conversation_id=$1 AND request_id=$2", [conversation, requestId]);
       if (duplicate.rowCount) return { runId: duplicate.rows[0].id };
       const busy = await client.query("SELECT 1 FROM runs WHERE conversation_id=$1 AND status=ANY($2::text[])", [conversation, live]);
@@ -95,7 +97,12 @@ export class Runs {
       const agent = await this.catalog.agent(found.agent_id, client);
       const version = found.preview ? null : agent.published_id;
       let snapshot: Snapshot;
-      if (found.preview) snapshot = await this.catalog.snapshot(agent.draft, client);
+      if (found.preview) {
+        if (user.role === "teacher" && !teachingConfigAllowed(agent.draft)) {
+          throw invalid("Choose tools available in the teaching workspace.");
+        }
+        snapshot = await this.catalog.snapshot(agent.draft, client);
+      }
       else {
         const { rows: [published] } = await client.query<{ snapshot: Snapshot }>("SELECT snapshot FROM agent_versions WHERE id=$1", [version]);
         snapshot = published.snapshot;
@@ -186,7 +193,7 @@ export class Runs {
       );
       if (!found) throw missing("Run not found.");
       if (found.status !== "waiting" || found.pending?.id !== input.approvalId) throw new HttpError(409, "approval_closed", "This action is no longer waiting for your decision.");
-      if (!await this.catalog.canRun(user.id, found.agent_id, found.preview, client)) throw new HttpError(403, "agent_unavailable", "Your access to this agent has changed.");
+      if (!await this.catalog.canContinue(found.conversation_id, client)) throw new HttpError(403, "agent_unavailable", "Your access to this agent has changed.");
       const outcome = Date.parse(found.pending.expiresAt) <= Date.now() ? "expired" : input.accept ? "approved" : "denied";
       await this.resolveWaiting(client, found, found.pending, outcome);
       return { outcome };
@@ -239,10 +246,8 @@ export class Runs {
 
   async removeRevoked() {
     const { rows } = await this.db.query<{ id: string }>(`
-      SELECT r.id FROM runs r JOIN accounts u ON u.id=r.owner_id JOIN agents a ON a.id=r.agent_id
-      WHERE r.status=ANY($1::text[]) AND (NOT u.active OR
-        CASE WHEN r.preview THEN u.role<>'admin' ELSE a.published_id IS NULL OR
-        (a.access_mode='selected' AND NOT EXISTS(SELECT 1 FROM agent_access g WHERE g.agent_id=a.id AND g.account_id=u.id)) END)`, [live],
+      SELECT r.id FROM runs r JOIN accounts u ON u.id=r.owner_id JOIN agents a ON a.id=r.agent_id JOIN conversations c ON c.id=r.conversation_id
+      WHERE r.status=ANY($1::text[]) AND NOT (${runAccess("r.preview", "c.course_id")})`, [live],
     );
     const stopped: string[] = [];
     for (const { id } of rows) if (await this.finish(id, "cancelled", "access_revoked")) stopped.push(id);

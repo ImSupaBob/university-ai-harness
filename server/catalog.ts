@@ -4,6 +4,8 @@ import { accessSpec, agentConfig, blankAgent, decision, id, label, modelSpec, to
 import { audit, json, transaction, type Database, type Tx } from "./db.js";
 import type { Connections } from "./connections.js";
 import { HttpError, invalid, missing } from "./http-errors.js";
+import { moodleTool } from "./moodle.js";
+import { insightsTool } from "./insights.js";
 import { fingerprint, listMcpTools, toolFingerprint, withMcp } from "./providers.js";
 import { workspaceTool, workspaceTools } from "./workspace.js";
 
@@ -16,9 +18,20 @@ export type Skill = { id: string; name: string; description: string; revision: n
 export type Snapshot = { config: AgentConfig; models: ModelProfile[]; tools: StoredTool[] };
 type ModelRow = { id: string; spec: Omit<ModelProfile, "id" | "enabled">; enabled: boolean };
 export type AgentRow = { id: string; draft: AgentConfig; draft_revision: number; published_id: string | null; access_mode: "all" | "selected" };
+export function runAccess(preview: string, course: string) {
+  return `u.active AND CASE WHEN ${preview} THEN (u.role='admin' OR (u.role='teacher' AND a.teacher_id IS NOT DISTINCT FROM u.id))
+    WHEN a.published_id IS NULL THEN false
+    WHEN ${course} IS NOT NULL THEN EXISTS(
+      SELECT 1 FROM course_members m JOIN course_agents g ON g.course_id=m.course_id
+      WHERE m.course_id=${course} AND m.account_id=u.id AND g.agent_id=a.id)
+    ELSE (a.access_mode='all' OR a.teacher_id IS NOT DISTINCT FROM u.id OR EXISTS(SELECT 1 FROM agent_access WHERE agent_id=a.id AND account_id=u.id)) END`;
+}
 const safeReference = /^references\/(?:[\w-]+\/)*[\w.-]+\.(?:md|txt)$/;
 const rank: Record<Policy, number> = { allow: 0, approval: 1, deny: 2 };
 const timeSchema = { type: "object", properties: {}, additionalProperties: false };
+export const teachingTools = new Set([moodleTool.key, "builtin:current_time", insightsTool.key]);
+export const teachingConfigAllowed = (config: Pick<AgentConfig, "skills" | "tools">) =>
+  config.skills.length === 0 && config.tools.every(({ key }) => teachingTools.has(key));
 const modelFromRow = ({ id, spec, enabled }: ModelRow): ModelProfile => ({ id, ...spec, enabled });
 const toolSelect = "SELECT t.key,t.label,t.description,t.fingerprint,t.schema,t.read_only,t.policy,t.remote_name,s.connection,(t.enabled AND coalesce(s.enabled,true)) AS enabled FROM tools t LEFT JOIN mcp_servers s ON s.id=t.server_id";
 
@@ -36,6 +49,12 @@ export class Catalog {
       "INSERT INTO tools(key,label,description,schema,fingerprint,read_only) VALUES ('builtin:current_time','Current time','Returns the current UTC date and time.',$1,$2,true) ON CONFLICT DO NOTHING",
       [json(timeSchema), fingerprint(timeSchema)],
     );
+    for (const tool of [moodleTool, insightsTool]) {
+      await this.db.query(
+        "INSERT INTO tools(key,label,description,schema,fingerprint,read_only) VALUES ($1,$2,$3,$4,$5,true) ON CONFLICT DO NOTHING",
+        [tool.key, tool.label, tool.description, json(tool.schema), fingerprint(tool.schema)],
+      );
+    }
     for (const [name, tool] of Object.entries(workspaceTools)) {
       await this.db.query(`
         INSERT INTO tools(key,label,description,schema,fingerprint,read_only,enabled)
@@ -134,6 +153,7 @@ export class Catalog {
   async setTool(actor: string, key: string, body: unknown) {
     const input = z.object({ policy: decision.nullable(), readOnly: z.boolean() }).parse(body);
     const builtin = workspaceTool(key);
+    if (teachingTools.has(key)) input.readOnly = true;
     if (builtin) input.readOnly = workspaceTools[builtin].readOnly;
     return transaction(this.db, async (client) => {
       const { rowCount } = await client.query("UPDATE tools SET policy=$2,read_only=$3 WHERE key=$1 AND enabled", [toolKey.parse(key), input.policy, input.readOnly]);
@@ -187,10 +207,28 @@ export class Catalog {
     return row;
   }
 
-  async adminAgents() {
-    return (await this.db.query("SELECT a.id,a.draft->>'label' AS label,a.published_id,v.version FROM agents a LEFT JOIN agent_versions v ON v.id=a.published_id ORDER BY a.created_at DESC")).rows;
+  async adminAgents(teacher?: string) {
+    return (await this.db.query("SELECT a.id,a.draft->>'label' AS label,a.published_id,v.version FROM agents a LEFT JOIN agent_versions v ON v.id=a.published_id WHERE ($1::uuid IS NULL OR a.teacher_id=$1) ORDER BY a.created_at DESC", [teacher ?? null])).rows;
   }
 
+  async requireOwnedAgent(teacher: string, agent: string) {
+    const result = await this.db.query("SELECT 1 FROM agents WHERE id=$1 AND teacher_id=$2", [id.parse(agent), teacher]);
+    if (!result.rowCount) throw missing("Agent not found.");
+  }
+
+  async recommendationAgents(teacher: string) {
+    const { rows } = await this.db.query<{ id: string; label: string; preview: boolean }>(`
+      SELECT a.id,a.draft->>'label' AS label,true AS preview FROM agents a
+      WHERE a.teacher_id=$1 AND a.draft->'tools' @> $2::jsonb
+      UNION ALL
+      SELECT a.id,v.snapshot->'config'->>'label' AS label,false AS preview FROM agents a
+      JOIN agent_versions v ON v.id=a.published_id
+      WHERE v.snapshot->'config'->'tools' @> $2::jsonb AND
+        (a.access_mode='all' OR a.teacher_id=$1 OR EXISTS(SELECT 1 FROM agent_access g WHERE g.agent_id=a.id AND g.account_id=$1))
+      ORDER BY label,preview
+    `, [teacher, json([{ key: insightsTool.key }])]);
+    return rows;
+  }
   async agentDetails(agent: string) {
     const row = await this.agent(agent);
     const versions = await this.db.query("SELECT id,version,created_at,snapshot->'config'->>'label' AS label FROM agent_versions WHERE agent_id=$1 ORDER BY version DESC", [agent]);
@@ -198,10 +236,10 @@ export class Catalog {
     return { ...row, versions: versions.rows, access: { mode: row.access_mode, userIds: access.rows.map(({ account_id }) => account_id) } };
   }
 
-  async createAgent(actor: string, body: unknown) {
+  async createAgent(actor: string, body: unknown, teacher = false) {
     const input = z.object({ label }).parse(body);
     return transaction(this.db, async (client) => {
-      const { rows: [agent] } = await client.query<AgentRow>("INSERT INTO agents(draft) VALUES($1) RETURNING *", [json({ ...blankAgent, label: input.label })]);
+      const { rows: [agent] } = await client.query<AgentRow>("INSERT INTO agents(draft,teacher_id) VALUES($1,$2) RETURNING *", [json({ ...blankAgent, label: input.label }), teacher ? actor : null]);
       await audit(client, actor, agent.id, "agent.created");
       return agent;
     });
@@ -233,9 +271,12 @@ export class Catalog {
     return { config, models: chosenModels as ModelProfile[], tools: chosenTools as StoredTool[] };
   }
 
-  async publish(actor: string, agent: string) {
+  async publish(actor: string, agent: string, teacher = false) {
     return transaction(this.db, async (client) => {
       const row = await this.agent(agent, client, true);
+      if (teacher && !teachingConfigAllowed(row.draft)) {
+        throw invalid("Choose tools available in the teaching workspace.");
+      }
       const snapshot = await this.snapshot(row.draft, client);
       const { rows: [version] } = await client.query(
         "INSERT INTO agent_versions(agent_id,version,snapshot) SELECT $1,coalesce(max(version),0)+1,$2 FROM agent_versions WHERE agent_id=$1 RETURNING id,version",
@@ -274,16 +315,23 @@ export class Catalog {
 
   async published(account: Account) {
     return (await this.db.query(
-      "SELECT a.id,v.snapshot->'config'->>'label' AS label,v.snapshot->'config'->>'description' AS description FROM agents a JOIN agent_versions v ON v.id=a.published_id WHERE a.access_mode='all' OR EXISTS(SELECT 1 FROM agent_access WHERE agent_id=a.id AND account_id=$1) ORDER BY label",
+      "SELECT a.id,v.snapshot->'config'->>'label' AS label,v.snapshot->'config'->>'description' AS description FROM agents a JOIN agent_versions v ON v.id=a.published_id WHERE a.access_mode='all' OR a.teacher_id=$1 OR EXISTS(SELECT 1 FROM agent_access WHERE agent_id=a.id AND account_id=$1) ORDER BY label",
       [account.id],
     )).rows;
   }
 
-  async canRun(account: string, agent: string, preview: boolean, client: Database | Tx = this.db) {
+  async canRun(account: string, agent: string, preview: boolean, client: Database | Tx = this.db, course: string | null = null) {
     const found = await client.query(
-      "SELECT 1 FROM accounts u JOIN agents a ON a.id=$2 WHERE u.id=$1 AND u.active AND CASE WHEN $3::boolean THEN u.role='admin' ELSE a.published_id IS NOT NULL AND (a.access_mode='all' OR EXISTS(SELECT 1 FROM agent_access WHERE agent_id=a.id AND account_id=u.id)) END",
-      [account, agent, preview],
+      `SELECT 1 FROM accounts u JOIN agents a ON a.id=$2 WHERE u.id=$1 AND (${runAccess("$3::boolean", "$4::uuid")})`,
+      [account, agent, preview, course],
     );
+    return found.rowCount === 1;
+  }
+
+  async canContinue(conversation: string, client: Database | Tx = this.db) {
+    const found = await client.query(`
+      SELECT 1 FROM conversations c JOIN accounts u ON u.id=c.owner_id JOIN agents a ON a.id=c.agent_id
+      WHERE c.id=$1 AND (${runAccess("c.preview", "c.course_id")})`, [conversation]);
     return found.rowCount === 1;
   }
 }

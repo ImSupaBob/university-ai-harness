@@ -3,14 +3,17 @@ import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import Fastify, { type FastifyRequest } from "fastify";
 import cookie from "@fastify/cookie";
-import { ZodError } from "zod";
+import { ZodError, z } from "zod";
 import { terminalStatus } from "../shared/run-status.js";
 import { Auth } from "./auth.js";
-import { Catalog, effectivePolicy } from "./catalog.js";
+import { Catalog, effectivePolicy, teachingConfigAllowed, teachingTools } from "./catalog.js";
 import { Connections } from "./connections.js";
 import { migrate, type Database, type Tx } from "./db.js";
 import { Engine, Worker } from "./engine.js";
 import { HttpError, invalid } from "./http-errors.js";
+import { readMoodle } from "./moodle.js";
+import { Courses } from "./courses.js";
+import { Insights } from "./insights.js";
 import { Runs } from "./runs.js";
 import { Workspace } from "./workspace.js";
 import { bashPayloadBytes, bashRunnerFromEnvironment } from "./workspace-bash.js";
@@ -28,10 +31,12 @@ export async function createApp(options: { db: Database; origin: string; connect
   });
   const connections = options.connections ?? new Connections();
   const catalog = new Catalog(db, connections);
+  const courses = new Courses(db);
+  const insights = new Insights(db, catalog);
   const auth = new Auth(db, origin);
   const runs = new Runs(db, catalog);
   const workspace = new Workspace(db, bashRunnerFromEnvironment());
-  const worker = new Worker(runs, new Engine(catalog, runs, workspace), () => app.log.error("Run worker operation failed"));
+  const worker = new Worker(runs, new Engine(catalog, runs, workspace, insights), () => app.log.error("Run worker operation failed"));
   let lock: Tx | undefined;
   app.addHook("onClose", async () => {
     await worker.stop();
@@ -73,10 +78,20 @@ export async function createApp(options: { db: Database; origin: string; connect
   app.post("/api/activate", (request) => auth.activate(request));
 
   app.get("/api/catalog", async (request) => catalog.published(await auth.require(request)));
+  app.get("/api/courses", async (request) => courses.listFor(await auth.require(request)));
+  app.get("/api/calendar", async (request) => {
+    const user = await auth.require(request);
+    const linked = await courses.moodleIds(user.id);
+    const data = readMoodle();
+    return linked.length ? {
+      ...data, courses: data.courses.filter(({ id }) => linked.includes(id)),
+      events: data.events.filter(({ courseId }) => linked.includes(courseId)),
+    } : data;
+  });
   app.get("/api/conversations", async (request) => {
     const user = await auth.require(request);
     const preview = (request.query as { preview?: string }).preview === "true";
-    if (preview && user.role !== "admin") throw new HttpError(403, "forbidden", "Administrator access is required.");
+    if (preview && user.role !== "admin" && user.role !== "teacher") throw new HttpError(403, "forbidden", "Agent editing access is required.");
     return runs.conversations(user, preview);
   });
   app.post("/api/conversations", async (request) => runs.createConversation(await auth.require(request), request.body));
@@ -158,10 +173,52 @@ export async function createApp(options: { db: Database; origin: string; connect
     }
   });
 
+  const toolList = async () => (await catalog.tools()).map(({ key, label, description, read_only, policy, enabled, ...tool }) => ({
+    key, label, description, readOnly: read_only, enabled, override: policy,
+    policy: effectivePolicy({ key, label, description, read_only, policy, enabled, ...tool }),
+  }));
+  const requireTeacher = async (request: FastifyRequest) => {
+    const user = await auth.require(request);
+    if (user.role !== "teacher") throw new HttpError(403, "forbidden", "Teacher access is required.");
+    return user;
+  };
+  await app.register(async (teacher) => {
+    const owner = async (request: FastifyRequest) => {
+      const user = await requireTeacher(request);
+      await catalog.requireOwnedAgent(user.id, path(request));
+      return user;
+    };
+    teacher.get("/models", async (request) => { await requireTeacher(request); return (await catalog.models()).filter((model) => model.enabled); });
+    teacher.get("/tools", async (request) => { await requireTeacher(request); return (await toolList()).filter(({ key }) => teachingTools.has(key)); });
+    teacher.get("/agents", async (request) => catalog.adminAgents((await requireTeacher(request)).id));
+    teacher.get("/recommendation-agents", async (request) => catalog.recommendationAgents((await requireTeacher(request)).id));
+    teacher.get("/subjects/:id/insights", async (request) => insights.report((await requireTeacher(request)).id, path(request)));
+    teacher.post("/subjects/:id/insights", async (request) => insights.refresh((await requireTeacher(request)).id, path(request)));
+    teacher.post("/agents", async (request) => catalog.createAgent((await requireTeacher(request)).id, request.body, true));
+    teacher.get("/agents/:id", async (request) => { await owner(request); return catalog.agentDetails(path(request)); });
+    teacher.post("/agents/:id/publish", async (request) => catalog.publish((await owner(request)).id, path(request), true));
+    teacher.patch("/agents/:id", async (request) => {
+      const user = await owner(request);
+      const input = z.object({ config: z.object({ skills: z.array(z.string()), tools: z.array(z.object({ key: z.string() })) }) }).parse(request.body);
+      if (!teachingConfigAllowed(input.config)) throw invalid("Choose tools available in the teaching workspace.");
+      return catalog.saveDraft(user.id, path(request), request.body);
+    });
+  }, { prefix: "/api/teacher" });
+
   await app.register(async (admin) => {
     admin.addHook("preHandler", (request) => auth.require(request, true).then(() => {}));
     const actor = async (request: FastifyRequest) => (await auth.require(request, true)).id;
     admin.get("/accounts", () => auth.list());
+    admin.get("/courses", () => courses.adminList());
+    admin.get("/course-analysis", () => insights.settings());
+    admin.put("/course-analysis", async (request) => insights.setModel(await actor(request), request.body));
+    admin.get("/moodle", () => readMoodle());
+    admin.post("/courses", async (request) => courses.save(await actor(request), request.body));
+    admin.put("/courses/:id", async (request) => {
+      const saved = await courses.save(await actor(request), request.body, path(request));
+      await workerRevocations();
+      return saved;
+    });
     admin.post("/accounts", async (request) => auth.invite(await auth.require(request, true), request.body));
     admin.post("/accounts/:id/reset", async (request) => auth.reset(await auth.require(request, true), path(request)));
     admin.patch("/accounts/:id", async (request) => {
@@ -177,10 +234,7 @@ export async function createApp(options: { db: Database; origin: string; connect
     admin.post("/mcp", async (request) => catalog.addServer(await actor(request), request.body));
     admin.patch("/mcp/:id", async (request) => catalog.setServer(await actor(request), path(request), request.body));
     admin.post("/mcp/:id/sync", async (request) => catalog.syncServer(await actor(request), path(request)));
-    admin.get("/tools", async () => (await catalog.tools()).map(({ key, label, description, read_only, policy, enabled, ...tool }) => ({
-      key, label, description, readOnly: read_only, enabled, override: policy,
-      policy: effectivePolicy({ key, label, description, read_only, policy, enabled, ...tool }),
-    })));
+    admin.get("/tools", toolList);
     admin.patch("/tools/:key", async (request) => catalog.setTool(await actor(request), path(request, "key"), request.body));
     admin.get("/skills", () => catalog.skills());
     admin.post("/skills", async (request) => catalog.addSkill(await actor(request), request.body));
@@ -203,10 +257,11 @@ export async function createApp(options: { db: Database; origin: string; connect
     const index = await readFile(resolve(directory, "index.html"));
     for (const name of await readdir(resolve(directory, "assets"))) {
       const content = await readFile(resolve(directory, "assets", name));
-      const type = name.endsWith(".css") ? "text/css; charset=utf-8" : "text/javascript; charset=utf-8";
+      const type = name.endsWith(".css") ? "text/css; charset=utf-8"
+        : name.endsWith(".woff2") ? "font/woff2" : "text/javascript; charset=utf-8";
       app.get("/assets/" + name, (_request, reply) => reply.type(type).header("cache-control", "public,max-age=31536000,immutable").send(content));
     }
-    for (const route of ["/", "/activate", "/chat/:id", "/admin", "/admin/:page", "/admin/agents/:id"]) {
+    for (const route of ["/", "/activate", "/chat", "/chat/:id", "/calendar", "/statistics", "/teacher/questions", "/teacher/agents", "/teacher/agents/:id", "/admin", "/admin/:page", "/admin/agents/:id"]) {
       app.get(route, (_request, reply) => reply.type("text/html; charset=utf-8").header("cache-control", "no-cache").send(index));
     }
   }

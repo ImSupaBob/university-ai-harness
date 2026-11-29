@@ -287,6 +287,48 @@ test("the university pilot workflow", { skip: !testDatabase, timeout: 90_000 }, 
   assert.deepEqual(previewFile.rawPayload, Buffer.from(image, "base64"));
   await runProject("project image", false);
   assert.match(JSON.stringify(fixture.attempts.at(-1)?.messages), /data:image\/png;base64,/);
+
+  const teacherInvite = (await request("/admin/accounts", "POST", { email: "teacher@example.edu", role: "teacher" }, admin)).json();
+  await activate(teacherInvite.link);
+  const teacher = await login("teacher@example.edu");
+  await request("/admin/courses", "GET", undefined, teacher, 403);
+  await request("/teacher/agents", "GET", undefined, user, 403);
+  await request("/teacher/agents/" + agent.id + "/publish", "POST", undefined, teacher, 404);
+  const teachingAgent = (await request("/teacher/agents", "POST", { label: "Course assistant" }, teacher)).json();
+  const teacherAgentPath = "/teacher/agents/" + teachingAgent.id;
+  const teachingConfig = { ...blankAgent, label: "Course assistant", instructions: "Use course tools when asked.", routes: [backup],
+    tools: [{ key: "builtin:moodle" }, { key: "builtin:course_insights" }] };
+  await request(teacherAgentPath, "PATCH", { revision: 1, config: teachingConfig }, teacher);
+  await request(teacherAgentPath + "/publish", "POST", undefined, teacher);
+  const teachingCourse = { title: "Data Structures", teacherIds: [teacherInvite.account.id], studentIds: [invite.account.id],
+    agentIds: [teachingAgent.id], moodleId: "algorithms" };
+  const { id: course } = (await request("/admin/courses", "POST", teachingCourse, admin)).json();
+  const { id: otherCourse } = (await request("/admin/courses", "POST", { ...teachingCourse, title: "Another subject", teacherIds: [], studentIds: [] }, admin)).json();
+  assert.equal((await request("/courses", "GET", undefined, user)).json()[0].id, course);
+  assert.deepEqual((await request("/calendar", "GET", undefined, user)).json().courses.map(({ id }: { id: string }) => id), ["algorithms"]);
+  await request("/conversations", "POST", { agentId: teachingAgent.id, courseId: otherCourse }, user, 404);
+  await request("/conversations", "POST", { agentId: teachingAgent.id }, user, 404);
+  const { id: courseChat } = (await request("/conversations", "POST", { agentId: teachingAgent.id, courseId: course }, user)).json();
+  await waitFor(await queue(courseChat, "moodle sample"), "completed");
+  assert.match(await answer(courseChat), /Lab 2 deadline: Recursion/);
+  const report = "/teacher/subjects/" + course + "/insights";
+  await request(report, "GET", undefined, user, 403);
+  await request("/teacher/subjects/" + otherCourse + "/insights", "GET", undefined, teacher, 404);
+  await request(report, "POST", undefined, teacher, 400);
+  await request("/admin/course-analysis", "PUT", { modelId: backup }, admin);
+  const analysis = (await request(report, "POST", undefined, teacher)).json();
+  assert.equal(analysis.updated, 1);
+  assert.equal(analysis.report.analyzedChats, 1);
+  assert.deepEqual(analysis.report.topics, [{ topic: "Recursion", conversations: 1 }]);
+  assert.equal((await request(report, "POST", undefined, teacher)).json().updated, 0);
+  const { id: coach } = (await request("/conversations", "POST", { agentId: teachingAgent.id }, teacher)).json();
+  await waitFor(await queue(coach, "course report " + course, teacher), "completed", teacher);
+  assert.match(await answer(coach, teacher), /Missing stopping condition/);
+  await waitFor(await queue(courseChat, "course report " + course), "completed");
+  assert.doesNotMatch(await answer(courseChat), /Missing stopping condition/);
+  await request("/admin/courses/" + course, "PUT", { ...teachingCourse, studentIds: [] }, admin);
+  assert.equal((await request(report, "GET", undefined, teacher)).json().analyzedChats, 0);
+  assert.equal((await chatDetails(courseChat)).canRun, false);
   await request("/admin/accounts/" + invite.account.id, "PATCH", { active: false }, admin);
   assert.equal((await request("/session", "GET", undefined, user)).json().user, null);
 });

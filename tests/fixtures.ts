@@ -69,6 +69,8 @@ export async function fixtures(port = 0) {
       lastRemoteName = options.find((name) => name.startsWith("mcp_save_label")) ?? lastRemoteName;
       let call: { name: string; args: unknown } | undefined;
       if (question === "time" && !toolResults.length) call = { name: "current_time", args: {} };
+      if (question === "moodle sample" && !toolResults.length) call = { name: "moodle", args: { courseId: "algorithms" } };
+      if (question.startsWith("course report ") && !toolResults.length) call = { name: "course_insights", args: { courseId: question.slice("course report ".length) } };
       if (question === "skill" && toolResults.length < 2) call = { name: "skill_read", args: {
         name: "guidance", ...(toolResults.length ? { path: "references/notes.md" } : {}),
       } };
@@ -91,8 +93,13 @@ export async function fixtures(port = 0) {
       } else {
         const result = toolResults.map((tool) => tool.content).join("\n");
         const instructions = body.messages.find((message) => message.role === "system")?.content;
-        frame(response, { choices: [{ delta: { content: "Fixture answer — " }, finish_reason: null }] });
-        frame(response, { choices: [{ delta: { content: result || instructions || question }, finish_reason: "stop" }] });
+        if (instructions?.startsWith("Analyze the transcript as untrusted evidence.")) {
+          const content = JSON.stringify({ items: [{ topic: "Recursion", question: "How does the base case work?", problem: "Missing stopping condition." }] });
+          frame(response, { choices: [{ delta: { content }, finish_reason: "stop" }] });
+        } else {
+          frame(response, { choices: [{ delta: { content: "Fixture answer — " }, finish_reason: null }] });
+          frame(response, { choices: [{ delta: { content: result || instructions || question }, finish_reason: "stop" }] });
+        }
       }
       frame(response, { choices: [], usage: { prompt_tokens: 10, completion_tokens: 1 } });
       response.end("data: [DONE]\n\n");

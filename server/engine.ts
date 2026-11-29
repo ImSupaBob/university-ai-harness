@@ -8,6 +8,8 @@ import { callModel, fingerprint, listMcpTools, modelPayload, modelPayloadBytes, 
 import type { Run, Runs } from "./runs.js";
 import { workspaceTool, type Workspace } from "./workspace.js";
 import { HttpError } from "./http-errors.js";
+import { moodleTool, readMoodle } from "./moodle.js";
+import { insightsTool, type Insights } from "./insights.js";
 
 class Halt extends Error {
   constructor(public code: string) { super(code); }
@@ -45,11 +47,11 @@ function toolResult(text: string) {
 }
 
 export class Engine {
-  constructor(private catalog: Catalog, private runs: Runs, private workspace: Workspace) {}
+  constructor(private catalog: Catalog, private runs: Runs, private workspace: Workspace, private insights: Insights) {}
 
   private async guard(run: Run, signal: AbortSignal) {
     signal.throwIfAborted();
-    if (!await this.catalog.canRun(run.owner_id, run.agent_id, run.preview)) throw new Halt("access_revoked");
+    if (!await this.catalog.canContinue(run.conversation_id)) throw new Halt("access_revoked");
     signal.throwIfAborted();
   }
 
@@ -226,8 +228,21 @@ export class Engine {
       }
       const name = workspaceTool(pinned!.key);
       if (!name) {
+        if (pinned!.key === insightsTool.key) {
+          try {
+            const data = typeof args.courseId === "string"
+              ? await this.insights.report(run.owner_id, args.courseId)
+              : await this.insights.subjects(run.owner_id);
+            await record("completed");
+            return toolResult(JSON.stringify(data));
+          } catch (error) {
+            await record("failed");
+            if (signal.aborted) throw signal.reason;
+            return error instanceof HttpError ? error.message : "Course insights are unavailable.";
+          }
+        }
         await record("completed");
-        return new Date().toISOString();
+        return pinned!.key === moodleTool.key ? toolResult(JSON.stringify(readMoodle(args.courseId))) : new Date().toISOString();
       }
       try {
         const result = await this.workspace.run(name, run.id, run.conversation_id, args, signal);

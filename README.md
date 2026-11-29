@@ -32,6 +32,14 @@ For a networked pilot, serve the app over HTTPS through the university's reverse
 - MCP connections use Streamable HTTP with optional service bearer tokens. Register the server in **Tools & MCP**, synchronize its tools, and select tools in each agent. Workspace and agent policies combine using the stricter decision. Review a tool's side effects before classifying it as read-only. Synchronize and republish after a tool schema changes.
 - Import a `SKILL.md` with YAML `name` and `description` plus optional text references in **Skills**. Agents use the attached revision and load its instructions or files on demand.
 
+## Subjects and learning tools
+
+Invite students and teachers in **Administration → Accounts**. In **Subjects**, create a subject, assign teachers and students, and attach the agents that will appear on its card. Teachers create, test, and publish their own agents under **My Agents**.
+
+The **Moodle (demo)** tool returns recorded course descriptions, classes, and deadlines from local fixtures. Linking a subject to one of the sample courses filters that member's calendar to their linked samples. Student statistics show sample figures.
+
+Select an enabled model under **Administration → Subjects → Chat analysis model**. Teachers use **Questions → Refresh analysis** to analyze student conversations opened from the subject card. Each refresh processes up to six new or changed chats. Attach **Course questions and difficulties** to a recommendation agent to give it access to summarized questions and difficulties from subjects taught by its current user. Teachers open the agent's chat and write their own request.
+
 ## Project tools
 
 Attach **read**, **edit**, **write**, and **bash** to an agent and publish the configuration. In a conversation, open **Workspace** to upload files or folders, preview images, and download results. Each conversation holds its own files. The workspace accepts up to 500 files, 2 MB per file and 8 MB total.

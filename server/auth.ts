@@ -1,7 +1,7 @@
 import { createHash, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
 import type { FastifyReply, FastifyRequest } from "fastify";
-import { credentials, email, id, password, type Account } from "../shared/contracts.js";
+import { campusRole, credentials, email, id, password, type Account } from "../shared/contracts.js";
 import { z } from "zod";
 import { audit, transaction, type Database, type Tx } from "./db.js";
 import { HttpError, invalid, missing } from "./http-errors.js";
@@ -103,9 +103,11 @@ export class Auth {
     );
     const matched = await this.passwordWork(() => verifyPassword(input.password, account?.password_hash ?? null));
     if (!matched || !account.active) throw new HttpError(401, "wrong_credentials", "The email or password is incorrect.");
+    const loginRole = account.role === "user" ? "student" : account.role;
+    if (input.role && input.role !== loginRole) throw new HttpError(401, "wrong_role", "Choose the login role assigned to your account.");
     const secret = token();
     await transaction(this.db, async (client) => {
-      const { rowCount } = await client.query("SELECT 1 FROM accounts WHERE id=$1 AND active AND password_hash=$2 FOR UPDATE", [account.id, account.password_hash]);
+      const { rowCount } = await client.query("SELECT 1 FROM accounts WHERE id=$1 AND active AND password_hash=$2 AND role=$3 FOR UPDATE", [account.id, account.password_hash, account.role]);
       if (!rowCount) throw new HttpError(401, "wrong_credentials", "The email or password is incorrect.");
       await client.query("DELETE FROM sessions WHERE account_id=$1 AND expires_at<=now()", [account.id]);
       await client.query("INSERT INTO sessions VALUES($1,$2,now()+$3*interval '1 second')", [digest(secret), account.id, sessionSeconds]);
@@ -149,11 +151,11 @@ export class Auth {
   }
 
   async invite(user: Account, body: unknown) {
-    const input = z.object({ email }).parse(body);
+    const input = z.object({ email, role: campusRole.default("student") }).parse(body);
     return transaction(this.db, async (client) => {
       const { rows: [account] } = await client.query<Account>(
-        "INSERT INTO accounts(email,role) VALUES($1,'user') ON CONFLICT(email) DO NOTHING RETURNING id,email,role,active",
-        [input.email],
+        "INSERT INTO accounts(email,role) VALUES($1,$2) ON CONFLICT(email) DO NOTHING RETURNING id,email,role,active",
+        [input.email, input.role],
       );
       if (!account) throw new HttpError(409, "account_exists", "An account already uses this email.");
       await audit(client, user.id, account.id, "account.invited");
@@ -174,7 +176,7 @@ export class Auth {
     const { active } = z.object({ active: z.boolean() }).parse(body);
     if (account === user.id) throw invalid("You cannot block your own administrator account.");
     await transaction(this.db, async (client) => {
-      const result = await client.query("UPDATE accounts SET active=$2 WHERE id=$1 AND role='user'", [id.parse(account), active]);
+      const result = await client.query("UPDATE accounts SET active=$2 WHERE id=$1 AND role<>'admin'", [id.parse(account), active]);
       if (!result.rowCount) throw missing("User account not found.");
       if (!active) {
         await client.query("DELETE FROM sessions WHERE account_id=$1", [account]);
