@@ -1,17 +1,19 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { type Account, type AgentConfig, type CourseAdmin, type ModelProfile, type Policy, type SkillSummary, type ToolSummary } from "../shared/contracts.js";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { blankAgent } from "../shared/agent-defaults.js";
+import type { Account, AgentConfig, CourseAdmin, ModelProfile, ModelSpec, Policy, SkillSummary, ToolSummary } from "../shared/contracts.js";
 import type { MoodleData } from "../shared/moodle.js";
 import { api, displayDate, errorText } from "./api";
 import type { ConversationSummary } from "./chat";
 import { Empty, Field, Heading, Link, Notice, Panel, navigate } from "./ui";
 
-type AgentSummary = { id: string; label: string; published_id: string | null; version: number | null };
+type AgentSummary = { id: string; label: string; published_id: string | null; version: number | null; modelLabel: string | null; toolCount: number };
 type AgentDetails = AgentSummary & {
   draft: AgentConfig; draft_revision: number;
   access: { mode: "all" | "selected"; userIds: string[] };
   versions: { id: string; version: number; label: string; created_at: string }[];
 };
 type Connection = { id: string; kind: "model" | "mcp"; origin: string };
+type TeachingModel = ModelProfile & { canManage: boolean };
 type Remote = { id: string; label: string; connection: string; enabled: boolean };
 type Tool = ToolSummary & { override: Policy | null };
 type AuditItem = { id: string; actor_id: string | null; entity_id: string; action: string; data: object; created_at: string };
@@ -62,8 +64,8 @@ function Resource({ value, error, children }: { value: unknown; error: string; c
   return value === null ? <Notice>Loading…</Notice> : children;
 }
 
-function Agents({ teaching = false }: { teaching?: boolean }) {
-  const base = teaching ? "/teacher/agents" : "/admin/agents";
+function Agents() {
+  const base = "/admin/agents";
   const rows = useResource<AgentSummary[]>(base);
   const action = useAction();
   const [name, setName] = useState("");
@@ -75,7 +77,7 @@ function Agents({ teaching = false }: { teaching?: boolean }) {
     });
   }
   return <>
-    <Heading title={teaching ? "My Agents" : "Agents"} text={teaching ? "Create, test and publish your teaching agents." : "Configure and publish the agents available in your workspace."} />
+    <Heading title="Agents" text="Configure and publish the agents available in your workspace." />
     {action.feedback}
     <Panel title="Create agent"><form className="inline-form" onSubmit={create}>
       <Field label="Agent name"><input value={name} onChange={(event) => setName(event.target.value)} maxLength={100} required /></Field>
@@ -89,18 +91,21 @@ function Agents({ teaching = false }: { teaching?: boolean }) {
   </>;
 }
 
-function AgentEditor({ id, teaching = false }: { id: string; teaching?: boolean }) {
+function AgentEditor({ id, teaching = false }: { id?: string; teaching?: boolean }) {
   const area = teaching ? "/teacher" : "/admin";
-  const base = area + "/agents/" + id;
-  const resource = useResource<AgentDetails>(base);
+  const agentsPath = area + "/agents";
+  const base = agentsPath + "/" + id;
+  const resource = useResource<AgentDetails>(id ? base : null);
   const models = useResource<ModelProfile[]>(area + "/models");
   const tools = useResource<Tool[]>(area + "/tools");
   const skills = useResource<SkillSummary[]>(teaching ? null : "/admin/skills");
   const accounts = useResource<Account[]>(teaching ? null : "/admin/accounts");
-  const [draft, setDraft] = useState<AgentConfig | null>(null);
+  const [draft, setDraft] = useState<AgentConfig | null>(() => id ? null : { ...blankAgent, label: "" });
   const [access, setAccess] = useState<AgentDetails["access"] | null>(null);
   const [route, setRoute] = useState("");
   const [version, setVersion] = useState("");
+  const [tab, setTab] = useState<"general" | "tools">("general");
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const action = useAction();
   const savedRevision = resource.value?.draft_revision;
   useEffect(() => {
@@ -109,16 +114,21 @@ function AgentEditor({ id, teaching = false }: { id: string; teaching?: boolean 
   useEffect(() => {
     if (resource.value) setAccess((current) => current ?? resource.value!.access);
   }, [resource.value]);
-  if (!draft || !access || !resource.value) return <Resource {...resource}>{null}</Resource>;
   const details = resource.value;
+  if (!draft || (id && !details)) return <Resource {...resource}>{null}</Resource>;
   const config = draft;
   const permissions = access;
   const update = <K extends keyof AgentConfig>(key: K, value: AgentConfig[K]) => setDraft((previous) => previous && ({ ...previous, [key]: value }));
-  const current = details.versions.find((entry) => entry.id === details.published_id);
-  const dirty = JSON.stringify(config) !== JSON.stringify(details.draft);
+  const current = details?.versions.find((entry) => entry.id === details.published_id);
+  const dirty = !details || JSON.stringify(config) !== JSON.stringify(details.draft);
 
   function save(work: "save" | "preview" | "publish") {
     void action.execute(async () => {
+      if (!id || !details) {
+        await api(agentsPath, "POST", { label: config.label, config });
+        navigate(agentsPath);
+        return;
+      }
       try {
         if (dirty) await api(base, "PATCH", { config, revision: details.draft_revision });
         if (work === "preview") {
@@ -137,20 +147,34 @@ function AgentEditor({ id, teaching = false }: { id: string; teaching?: boolean 
     [routes[index], routes[index + offset]] = [routes[index + offset], routes[index]];
     update("routes", routes);
   }
-  return <>
-    <Link className="back" href={teaching ? "/teacher/agents" : "/admin"}>← All agents</Link>
-    <Heading title={details.draft.label} actions={<>
+  const runActions = <>
       <span className={"pill " + (current ? "green" : "")}>{current ? "Published v" + current.version : "Draft"}</span>
       <button disabled={action.busy} onClick={() => save("preview")}>Test in chat</button>
       <button className="primary" disabled={action.busy} onClick={() => save("publish")}>Publish version</button>
-    </>} />
+  </>;
+  const editor = <>
     {action.feedback}
-    <Panel title="Agent configuration">
-      <form className="stack" onSubmit={(event) => { event.preventDefault(); save("save"); }}>
+    {teaching && <nav className="harness-tabs" aria-label="Agent configuration">
+      <button type="button" aria-pressed={tab === "general"} onClick={() => setTab("general")}>General</button>
+      <button type="button" aria-pressed={tab === "tools"} onClick={() => setTab("tools")}>Tools</button>
+    </nav>}
+    <form className="stack" onSubmit={(event) => { event.preventDefault(); save("save"); }} onInvalid={(event) => {
+      if (!teaching || tab === "general") return;
+      event.preventDefault();
+      const input = event.target as HTMLInputElement;
+      setTab("general");
+      requestAnimationFrame(() => input.reportValidity());
+    }}>
+      <div className="stack" hidden={teaching && tab !== "general"}>
         <Field label="Name"><input value={config.label} onChange={(event) => update("label", event.target.value)} maxLength={100} required /></Field>
         <Field label="Catalog description"><input value={config.description} onChange={(event) => update("description", event.target.value)} maxLength={280} /></Field>
         <Field label="Model instructions"><textarea rows={6} value={config.instructions} onChange={(event) => update("instructions", event.target.value)} maxLength={20000} /></Field>
-        <fieldset><legend>Model routing</legend>
+        {!id ? <Resource {...models}><Field label="Model">
+          <select value={config.routes[0] ?? ""} required onChange={(event) => update("routes", event.target.value ? [event.target.value] : [])}>
+            <option value="">Choose a model</option>
+            {models.value?.filter(({ enabled }) => enabled).map((model) => <option key={model.id} value={model.id}>{model.label}</option>)}
+          </select>
+        </Field></Resource> : <fieldset><legend>Model routing</legend>
           <p className="muted">The first compatible model has priority.</p>
           <Resource {...models}>
             <ol className="settings-list">{config.routes.map((modelId, index) =>
@@ -171,8 +195,9 @@ function AgentEditor({ id, teaching = false }: { id: string; teaching?: boolean 
             </div>
             {!models.value?.length && <p>{teaching ? "Ask your administrator for an available model." : <><Link href="/admin/models">Register a model</Link> to build the route.</>}</p>}
           </Resource>
-        </fieldset>
-        <fieldset><legend>Tools and policies</legend>
+        </fieldset>}
+      </div>
+        <fieldset hidden={teaching && tab !== "tools"}><legend>Tools and policies</legend>
           <Resource {...tools}>
             <ul className="settings-list">{tools.value?.map((tool) => {
               const selected = config.tools.find((entry) => entry.key === tool.key);
@@ -200,7 +225,7 @@ function AgentEditor({ id, teaching = false }: { id: string; teaching?: boolean 
             </li>)}</ul> : <p>Import a Skill in <Link href="/admin/skills">Skills</Link> to attach it.</p>}
           </Resource>
         </fieldset>}
-        <fieldset><legend>Run budget</legend>
+        <fieldset hidden={teaching && tab !== "general"}><legend>Run budget</legend>
           <div className="fields-grid">
             {([
               ["tokens", "Generated tokens", 1, 4096], ["modelCalls", "Model attempts", 1, 6], ["toolCalls", "Tool calls", 0, 6],
@@ -210,10 +235,33 @@ function AgentEditor({ id, teaching = false }: { id: string; teaching?: boolean 
             </Field>)}
           </div>
         </fieldset>
-        <div className="actions"><button className="primary" disabled={action.busy || !dirty}>Save draft</button></div>
-      </form>
-    </Panel>
-    {!teaching && <Panel title="Access">
+      <div className={teaching ? "harness-modal-actions" : "actions"}>
+        {teaching && id && <button type="button" className="harness-delete" disabled={action.busy}
+          aria-expanded={confirmDelete} onClick={() => setConfirmDelete(!confirmDelete)}>Delete agent</button>}
+        {teaching && <Link href={agentsPath} className="button">Cancel</Link>}
+        <button className="primary" disabled={action.busy || !dirty || !config.label.trim() || (!id && !config.routes.length)}>{id ? "Save draft" : "Save agent"}</button>
+      </div>
+    </form>
+    {confirmDelete && <div className="notice warning">
+      <p>Delete this agent? Existing chats and models will be kept.</p>
+      <div className="actions">
+        <button type="button" onClick={() => setConfirmDelete(false)} disabled={action.busy}>Keep agent</button>
+        <button type="button" className="danger" disabled={action.busy} onClick={() => void action.execute(async () => {
+          await api(base, "DELETE");
+          navigate(agentsPath);
+        })}>Confirm deletion</button>
+      </div>
+    </div>}
+  </>;
+  if (teaching) return <div className="harness-editor">
+    {id && <div className="actions harness-version">{runActions}</div>}
+    {editor}
+  </div>;
+  return <>
+    <Link className="back" href="/admin">← All agents</Link>
+    {details && <Heading title={details.draft.label} actions={runActions} />}
+    <Panel title="Agent configuration">{editor}</Panel>
+    {permissions && <Panel title="Access">
       <form className="stack" onSubmit={(event) => {
         event.preventDefault();
         void action.execute(async () => { await api(base + "/access", "PUT", permissions); }, "Access saved.");
@@ -230,7 +278,7 @@ function AgentEditor({ id, teaching = false }: { id: string; teaching?: boolean 
         <div><button disabled={action.busy}>Save access</button></div>
       </form>
     </Panel>}
-    {!teaching && <Panel title="Published versions">
+    {details && <Panel title="Published versions">
       {details.versions.length ? <form className="inline-form" onSubmit={(event) => {
         event.preventDefault();
         void action.execute(async () => {
@@ -294,6 +342,35 @@ function Accounts() {
   </>;
 }
 
+function modelFormData(form: HTMLFormElement) {
+  const data = new FormData(form);
+  return {
+    label: data.get("label"), connection: data.get("connection"), name: data.get("name"), tokenField: data.get("tokenField"),
+    supportsTools: data.has("supportsTools"), supportsImages: data.has("supportsImages"),
+    includeUsage: data.has("includeUsage"), maxOutput: Number(data.get("maxOutput")),
+  };
+}
+
+function ModelFields({ connections, model }: { connections: Connection[]; model?: ModelSpec }) {
+  return <>
+    <div className="fields-grid">
+      <Field label="Name in workspace"><input name="label" defaultValue={model?.label} maxLength={100} required /></Field>
+      <Field label="Model identifier"><input name="name" defaultValue={model?.name} maxLength={200} required /></Field>
+      <Field label="Connection"><select name="connection" defaultValue={model?.connection ?? ""} required>
+        <option value="">Choose a connection</option>
+        {connections.map(({ id, origin }) => <option key={id} value={id}>{id} · {origin}</option>)}
+      </select></Field>
+      <Field label="Output limit per attempt"><input type="number" name="maxOutput" defaultValue={model?.maxOutput ?? 1024} min={1} max={4096} required /></Field>
+      <Field label="Provider’s token limit field"><select name="tokenField" defaultValue={model?.tokenField ?? "max_tokens"}>
+        <option value="max_tokens">max_tokens</option><option value="max_completion_tokens">max_completion_tokens</option>
+      </select></Field>
+    </div>
+    <label className="check"><input type="checkbox" name="supportsTools" defaultChecked={model?.supportsTools} /> Supports tool calls</label>
+    <label className="check"><input type="checkbox" name="supportsImages" defaultChecked={model?.supportsImages} /> Supports image inputs</label>
+    <label className="check"><input type="checkbox" name="includeUsage" defaultChecked={model?.includeUsage ?? true} /> Request usage in the stream</label>
+  </>;
+}
+
 function Models() {
   const rows = useResource<ModelProfile[]>("/admin/models");
   const connections = useResource<Connection[]>("/admin/connections");
@@ -306,31 +383,13 @@ function Models() {
       <Resource {...connections}>{choices.length ? <form className="stack" onSubmit={(event) => {
         event.preventDefault();
         const form = event.currentTarget;
-        const data = new FormData(form);
         void action.execute(async () => {
-          await api("/admin/models", "POST", {
-            label: data.get("label"), connection: data.get("connection"), name: data.get("name"), tokenField: data.get("tokenField"),
-            supportsTools: data.has("supportsTools"), supportsImages: data.has("supportsImages"),
-            includeUsage: data.has("includeUsage"), maxOutput: Number(data.get("maxOutput")),
-          });
+          await api("/admin/models", "POST", modelFormData(form));
           form.reset();
           await rows.reload();
         }, "Model registered.");
       }}>
-        <div className="fields-grid">
-          <Field label="Name in workspace"><input name="label" maxLength={100} required /></Field>
-          <Field label="Model identifier"><input name="name" maxLength={200} required /></Field>
-          <Field label="Connection"><select name="connection" required>
-            {choices.map(({ id, origin }) => <option key={id} value={id}>{id} · {origin}</option>)}
-          </select></Field>
-          <Field label="Output limit per attempt"><input type="number" name="maxOutput" defaultValue={1024} min={1} max={4096} required /></Field>
-          <Field label="Provider’s token limit field"><select name="tokenField" defaultValue="max_tokens">
-            <option value="max_tokens">max_tokens</option><option value="max_completion_tokens">max_completion_tokens</option>
-          </select></Field>
-        </div>
-        <label className="check"><input type="checkbox" name="supportsTools" /> Supports tool calls</label>
-        <label className="check"><input type="checkbox" name="supportsImages" /> Supports image inputs</label>
-        <label className="check"><input type="checkbox" name="includeUsage" defaultChecked /> Request usage in the stream</label>
+        <ModelFields connections={choices} />
         <div><button className="primary" disabled={action.busy}>Register model</button></div>
       </form> : <Notice>Add a model connection in the server configuration, then return here.</Notice>}</Resource>
     </Panel>
@@ -475,7 +534,120 @@ export function Admin({ path }: { path: string }) {
 
 export function TeachingAgents({ path }: { path: string }) {
   const detail = /^\/teacher\/agents\/([^/]+)$/.exec(path);
-  return <div className="page catalogue">{detail ? <AgentEditor id={detail[1]} teaching /> : <Agents teaching />}</div>;
+  const agents = useResource<AgentSummary[]>("/teacher/agents");
+  const models = useResource<TeachingModel[]>("/teacher/models");
+  const modelAction = useAction();
+  const [modelEditor, setModelEditor] = useState<TeachingModel | "new" | null>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const selected = detail?.[1];
+  const agent = agents.value?.find(({ id }) => id === selected);
+  useEffect(() => {
+    const element = dialog.current;
+    if (selected && element && !element.open) {
+      element.showModal();
+      if (selected === "new") element.querySelector("input")?.focus();
+    }
+  }, [selected]);
+  return <div className="page catalogue">
+    <section className="panel harness-section">
+      <Heading title="Models" text="Register your own models and view the shared profiles available for your agents."
+        actions={<button className="primary" onClick={() => setModelEditor("new")}>+ Register model</button>} />
+      {modelAction.feedback}
+      <h2>Registered models</h2>
+      <Resource {...models}>
+        {models.value?.length ? <ul className="list harness-list">{models.value.map((model) => <li key={model.id}>
+          <div className="harness-row">
+            {model.canManage ? <button className="harness-model-edit" onClick={() => setModelEditor(model)}><strong>{model.label}</strong><small>{model.name}{model.supportsTools ? " · Tool calling" : ""}</small></button>
+              : <div><strong>{model.label}</strong><small>{model.name}{model.supportsTools ? " · Tool calling" : ""}</small></div>}
+            <div className="actions">
+              <span className={"pill" + (model.enabled ? " green" : "")}>{model.enabled ? "Enabled" : "Disabled"}</span>
+              {model.canManage ? <button disabled={modelAction.busy} onClick={() => void modelAction.execute(async () => {
+                await api("/teacher/models/" + model.id, "PATCH", { enabled: !model.enabled });
+                await models.reload();
+              })}>{model.enabled ? "Disable" : "Enable"}</button> : <span className="pill">Shared</span>}
+            </div>
+          </div>
+        </li>)}</ul> : <p className="muted">No models are available.</p>}
+      </Resource>
+    </section>
+    <section className="panel harness-section">
+      <Heading title="Agent Harness" text="Create, test and publish your teaching agents."
+        actions={<Link href="/teacher/agents/new" className="button primary">+ Create agent</Link>} />
+      <h2>All agents</h2>
+      <Resource {...agents}>
+        {agents.value?.length ? <ul className="list harness-list">{agents.value.map((item) => <li key={item.id}>
+          <Link href={"/teacher/agents/" + item.id}><div><strong>{item.label}</strong>
+            <small>{[item.modelLabel, item.toolCount + (item.toolCount === 1 ? " tool" : " tools"),
+              item.version ? "Published v" + item.version : "Draft"].filter(Boolean).join(" · ")}</small></div>
+            <span className="harness-open">Open →</span></Link>
+        </li>)}</ul> : <p className="muted">No agents yet.</p>}
+      </Resource>
+    </section>
+    {modelEditor && <TeachingModelDialog
+      model={modelEditor === "new" ? undefined : modelEditor}
+      onClose={() => setModelEditor(null)}
+      onSave={async () => {
+        await models.reload();
+        setModelEditor(null);
+      }} />}
+    {selected && <dialog className="harness-dialog" ref={dialog} aria-labelledby="harness-dialog-title" onCancel={(event) => {
+      event.preventDefault();
+      navigate("/teacher/agents");
+    }}>
+      <div className="dialog-heading">
+        <h2 id="harness-dialog-title">{selected === "new" ? "Create agent" : agent?.label ?? "Edit agent"}</h2>
+        <Link href="/teacher/agents" className="button harness-close" aria-label="Close">×</Link>
+      </div>
+      <AgentEditor key={selected} id={selected === "new" ? undefined : selected} teaching />
+    </dialog>}
+  </div>;
+}
+
+function TeachingModelDialog({ model, onClose, onSave }: { model?: TeachingModel; onClose: () => void; onSave: () => Promise<void> }) {
+  const connections = useResource<Connection[]>("/teacher/connections");
+  const action = useAction();
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => { dialog.current?.showModal(); }, []);
+  const path = model ? "/teacher/models/" + model.id : "/teacher/models";
+  return <dialog className="harness-dialog harness-model-dialog" ref={dialog} aria-labelledby="harness-model-title" onCancel={(event) => {
+    event.preventDefault();
+    if (!action.busy) onClose();
+  }}>
+    <div className="dialog-heading">
+      <h2 id="harness-model-title">{model?.label ?? "Register model"}</h2>
+      <button className="harness-close" type="button" disabled={action.busy} onClick={onClose} aria-label="Close">×</button>
+    </div>
+    {action.feedback}
+    <Resource {...connections}>
+      <form className="stack" onSubmit={(event) => {
+        event.preventDefault();
+        const spec = modelFormData(event.currentTarget);
+        void action.execute(async () => {
+          await api(path, model ? "PATCH" : "POST", model ? { spec } : spec);
+          await onSave();
+        });
+      }}>
+        <ModelFields connections={connections.value ?? []} model={model} />
+        <div className="harness-modal-actions">
+          {model && <button type="button" className="harness-delete" disabled={action.busy} aria-expanded={confirmDelete}
+            onClick={() => setConfirmDelete(!confirmDelete)}>Delete model</button>}
+          <button type="button" disabled={action.busy} onClick={onClose}>Cancel</button>
+          <button className="primary" disabled={action.busy || !connections.value?.length}>{model ? "Save model" : "Register model"}</button>
+        </div>
+      </form>
+      {confirmDelete && <div className="notice warning">
+        <p>Delete this model profile?</p>
+        <div className="actions">
+          <button onClick={() => setConfirmDelete(false)} disabled={action.busy}>Keep model</button>
+          <button className="danger" disabled={action.busy} onClick={() => void action.execute(async () => {
+            await api(path, "DELETE");
+            await onSave();
+          })}>Confirm deletion</button>
+        </div>
+      </div>}
+    </Resource>
+  </dialog>;
 }
 
 function Courses() {

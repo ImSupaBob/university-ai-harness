@@ -101,7 +101,7 @@ export class Runs {
         if (user.role === "teacher" && !teachingConfigAllowed(agent.draft)) {
           throw invalid("Choose tools available in the teaching workspace.");
         }
-        snapshot = await this.catalog.snapshot(agent.draft, client);
+        snapshot = await this.catalog.snapshot(agent.draft, client, user.role === "teacher" ? user.id : undefined);
       }
       else {
         const { rows: [published] } = await client.query<{ snapshot: Snapshot }>("SELECT snapshot FROM agent_versions WHERE id=$1", [version]);

@@ -329,6 +329,31 @@ test("the university pilot workflow", { skip: !testDatabase, timeout: 90_000 }, 
   await request("/admin/courses/" + course, "PUT", { ...teachingCourse, studentIds: [] }, admin);
   assert.equal((await request(report, "GET", undefined, teacher)).json().analyzedChats, 0);
   assert.equal((await chatDetails(courseChat)).canRun, false);
+  const teacherModelSpec = {
+    connection: "backup", label: "Teacher's model", name: "teacher-fixture", maxOutput: 256,
+    supportsTools: true, includeUsage: true, tokenField: "max_tokens",
+  };
+  const ownModel = (await request("/teacher/models", "POST", teacherModelSpec, teacher)).json();
+  await request("/teacher/models/" + backup, "PATCH", { enabled: false }, teacher, 404);
+  await request("/teacher/models/" + backup, "DELETE", undefined, teacher, 404);
+  const visibleModels = (await request("/teacher/models", "GET", undefined, teacher)).json();
+  assert.equal(visibleModels.find(({ id }: { id: string }) => id === ownModel.id).canManage, true);
+  assert.equal(visibleModels.find(({ id }: { id: string }) => id === backup).canManage, false);
+  await request("/teacher/models/" + ownModel.id, "PATCH", { spec: { ...teacherModelSpec, label: "Edited model" } }, teacher);
+  await request("/teacher/models/" + ownModel.id, "PATCH", { enabled: false }, teacher);
+  await request("/teacher/models/" + ownModel.id, "PATCH", { enabled: true }, teacher);
+  await request(teacherAgentPath, "PATCH", { revision: 2, config: { ...teachingConfig, routes: [ownModel.id] } }, teacher);
+  await request("/teacher/models/" + ownModel.id, "DELETE", undefined, teacher, 409);
+  await request(teacherAgentPath + "/publish", "POST", undefined, teacher);
+  await request(teacherAgentPath, "PATCH", { revision: 3, config: teachingConfig }, teacher);
+  await request("/teacher/models/" + ownModel.id, "DELETE", undefined, teacher, 409);
+  await request(teacherAgentPath, "DELETE", undefined, teacher);
+  assert.equal((await chatDetails(coach, teacher)).canRun, false);
+  assert.match(await answer(coach, teacher), /Missing stopping condition/);
+  await request(teacherAgentPath, "GET", undefined, teacher, 404);
+  assert.ok((await request("/teacher/models", "GET", undefined, teacher)).json().some(({ id }: { id: string }) => id === ownModel.id));
+  await request("/teacher/models/" + ownModel.id, "DELETE", undefined, teacher);
+  assert.ok(!(await request("/teacher/models", "GET", undefined, teacher)).json().some(({ id }: { id: string }) => id === ownModel.id));
   await request("/admin/accounts/" + invite.account.id, "PATCH", { active: false }, admin);
   assert.equal((await request("/session", "GET", undefined, user)).json().user, null);
 });

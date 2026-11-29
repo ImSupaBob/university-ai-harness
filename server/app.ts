@@ -3,10 +3,10 @@ import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import Fastify, { type FastifyRequest } from "fastify";
 import cookie from "@fastify/cookie";
-import { ZodError, z } from "zod";
+import { ZodError } from "zod";
 import { terminalStatus } from "../shared/run-status.js";
 import { Auth } from "./auth.js";
-import { Catalog, effectivePolicy, teachingConfigAllowed, teachingTools } from "./catalog.js";
+import { Catalog, effectivePolicy, teachingTools } from "./catalog.js";
 import { Connections } from "./connections.js";
 import { migrate, type Database, type Tx } from "./db.js";
 import { Engine, Worker } from "./engine.js";
@@ -188,7 +188,17 @@ export async function createApp(options: { db: Database; origin: string; connect
       await catalog.requireOwnedAgent(user.id, path(request));
       return user;
     };
-    teacher.get("/models", async (request) => { await requireTeacher(request); return (await catalog.models()).filter((model) => model.enabled); });
+    teacher.get("/connections", async (request) => {
+      await requireTeacher(request);
+      return connections.list().filter(({ kind }) => kind === "model");
+    });
+    teacher.get("/models", async (request) => {
+      const user = await requireTeacher(request);
+      return (await catalog.models(db, user.id)).map(({ ownerId, ...model }) => ({ ...model, canManage: ownerId === user.id }));
+    });
+    teacher.post("/models", async (request) => catalog.addModel((await requireTeacher(request)).id, request.body, true));
+    teacher.patch("/models/:id", async (request) => catalog.setModel((await requireTeacher(request)).id, path(request), request.body, true));
+    teacher.delete("/models/:id", async (request) => catalog.archiveModel((await requireTeacher(request)).id, path(request)));
     teacher.get("/tools", async (request) => { await requireTeacher(request); return (await toolList()).filter(({ key }) => teachingTools.has(key)); });
     teacher.get("/agents", async (request) => catalog.adminAgents((await requireTeacher(request)).id));
     teacher.get("/recommendation-agents", async (request) => catalog.recommendationAgents((await requireTeacher(request)).id));
@@ -197,11 +207,11 @@ export async function createApp(options: { db: Database; origin: string; connect
     teacher.post("/agents", async (request) => catalog.createAgent((await requireTeacher(request)).id, request.body, true));
     teacher.get("/agents/:id", async (request) => { await owner(request); return catalog.agentDetails(path(request)); });
     teacher.post("/agents/:id/publish", async (request) => catalog.publish((await owner(request)).id, path(request), true));
-    teacher.patch("/agents/:id", async (request) => {
-      const user = await owner(request);
-      const input = z.object({ config: z.object({ skills: z.array(z.string()), tools: z.array(z.object({ key: z.string() })) }) }).parse(request.body);
-      if (!teachingConfigAllowed(input.config)) throw invalid("Choose tools available in the teaching workspace.");
-      return catalog.saveDraft(user.id, path(request), request.body);
+    teacher.patch("/agents/:id", async (request) => catalog.saveDraft((await owner(request)).id, path(request), request.body, true));
+    teacher.delete("/agents/:id", async (request) => {
+      const result = await catalog.archiveAgent((await requireTeacher(request)).id, path(request));
+      await workerRevocations();
+      return result;
     });
   }, { prefix: "/api/teacher" });
 

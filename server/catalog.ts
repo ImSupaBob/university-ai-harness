@@ -16,10 +16,10 @@ export type StoredTool = {
 };
 export type Skill = { id: string; name: string; description: string; revision: number; instructions: string; files: Record<string, string>; created_at: string };
 export type Snapshot = { config: AgentConfig; models: ModelProfile[]; tools: StoredTool[] };
-type ModelRow = { id: string; spec: Omit<ModelProfile, "id" | "enabled">; enabled: boolean };
+type ModelRow = { id: string; spec: Omit<ModelProfile, "id" | "enabled">; enabled: boolean; teacher_id: string | null };
 export type AgentRow = { id: string; draft: AgentConfig; draft_revision: number; published_id: string | null; access_mode: "all" | "selected" };
 export function runAccess(preview: string, course: string) {
-  return `u.active AND CASE WHEN ${preview} THEN (u.role='admin' OR (u.role='teacher' AND a.teacher_id IS NOT DISTINCT FROM u.id))
+  return `u.active AND a.archived_at IS NULL AND CASE WHEN ${preview} THEN (u.role='admin' OR (u.role='teacher' AND a.teacher_id IS NOT DISTINCT FROM u.id))
     WHEN a.published_id IS NULL THEN false
     WHEN ${course} IS NOT NULL THEN EXISTS(
       SELECT 1 FROM course_members m JOIN course_agents g ON g.course_id=m.course_id
@@ -32,7 +32,7 @@ const timeSchema = { type: "object", properties: {}, additionalProperties: false
 export const teachingTools = new Set([moodleTool.key, "builtin:current_time", insightsTool.key]);
 export const teachingConfigAllowed = (config: Pick<AgentConfig, "skills" | "tools">) =>
   config.skills.length === 0 && config.tools.every(({ key }) => teachingTools.has(key));
-const modelFromRow = ({ id, spec, enabled }: ModelRow): ModelProfile => ({ id, ...spec, enabled });
+const modelFromRow = ({ id, spec, enabled, teacher_id }: ModelRow) => ({ id, ...spec, enabled, ownerId: teacher_id });
 const toolSelect = "SELECT t.key,t.label,t.description,t.fingerprint,t.schema,t.read_only,t.policy,t.remote_name,s.connection,(t.enabled AND coalesce(s.enabled,true)) AS enabled FROM tools t LEFT JOIN mcp_servers s ON s.id=t.server_id";
 
 export function effectivePolicy(tool: StoredTool, agentPolicy?: Policy): Policy {
@@ -66,28 +66,67 @@ export class Catalog {
     }
   }
 
-  async models(client: Database | Tx = this.db) {
-    return (await client.query<ModelRow>("SELECT id,spec,enabled FROM models ORDER BY spec->>'label',id")).rows.map(modelFromRow);
+  async models(client: Database | Tx = this.db, teacherId?: string) {
+    return (await client.query<ModelRow>(`
+      SELECT id,spec,enabled,teacher_id FROM models
+      WHERE archived_at IS NULL AND ($1::uuid IS NULL OR teacher_id IS NULL OR teacher_id=$1)
+      ORDER BY spec->>'label',id`, [teacherId ?? null])).rows.map(modelFromRow);
   }
 
-  async addModel(actor: string, body: unknown) {
+  async addModel(actor: string, body: unknown, teacher = false) {
     const spec = modelSpec.parse(body);
     this.connections.get(spec.connection, "model");
-    const { rows: [row] } = await this.db.query<ModelRow>("INSERT INTO models(spec) VALUES($1) RETURNING *", [json(spec)]);
+    const { rows: [row] } = await this.db.query<ModelRow>("INSERT INTO models(spec,teacher_id) VALUES($1,$2) RETURNING *", [json(spec), teacher ? actor : null]);
     await audit(this.db, actor, row.id, "model.created");
     return modelFromRow(row);
   }
 
-  async setModel(actor: string, model: string, body: unknown) {
-    const { enabled } = z.object({ enabled: z.boolean() }).parse(body);
-    const result = await this.db.query("UPDATE models SET enabled=$2 WHERE id=$1", [id.parse(model), enabled]);
+  async setModel(actor: string, model: string, body: unknown, teacher = false) {
+    const { enabled, spec } = z.object({ enabled: z.boolean().optional(), spec: modelSpec.optional() }).parse(body);
+    if (enabled === undefined && !spec) throw invalid("Choose a model change.");
+    if (spec) this.connections.get(spec.connection, "model");
+    const result = await this.db.query(`
+      UPDATE models SET enabled=coalesce($2,enabled),spec=coalesce($3,spec)
+      WHERE id=$1 AND archived_at IS NULL AND ($4::uuid IS NULL OR teacher_id=$4)`,
+    [id.parse(model), enabled ?? null, spec ? json(spec) : null, teacher ? actor : null]);
     if (!result.rowCount) throw missing("Model not found.");
-    await audit(this.db, actor, model, enabled ? "model.enabled" : "model.disabled");
+    await audit(this.db, actor, model, spec ? "model.updated" : enabled ? "model.enabled" : "model.disabled");
     return { ok: true };
   }
 
+  async archiveModel(actor: string, model: string) {
+    const modelId = id.parse(model).toLowerCase();
+    return transaction(this.db, async (client) => {
+      const owned = await client.query("SELECT 1 FROM models WHERE id=$1 AND teacher_id=$2 AND archived_at IS NULL FOR UPDATE", [modelId, actor]);
+      if (!owned.rowCount) throw missing("Model not found.");
+      const used = await client.query(`
+        SELECT 1 FROM agents a LEFT JOIN agent_versions v ON v.id=a.published_id
+        WHERE a.archived_at IS NULL AND EXISTS (
+          SELECT 1 FROM jsonb_array_elements_text((a.draft->'routes') || coalesce(v.snapshot->'config'->'routes','[]')) AS route(id)
+          WHERE lower(route.id)=$1::text
+        )
+        UNION ALL SELECT 1 FROM course_analysis_settings WHERE model_id=$1::uuid
+        UNION ALL SELECT 1 FROM runs WHERE status IN ('queued','running','waiting')
+          AND (snapshot->'config'->'routes') ? $1::text
+        LIMIT 1`, [modelId]);
+      if (used.rowCount) throw new HttpError(409, "model_in_use", "Remove the model from agent drafts, published routes and analysis settings before deleting it.");
+      await client.query("UPDATE models SET archived_at=now(),enabled=false WHERE id=$1", [modelId]);
+      await audit(client, actor, modelId, "model.archived");
+      return { ok: true };
+    });
+  }
+
+  async lockModelRoutes(routes: string[], client: Tx, teacherId?: string) {
+    const distinct = [...new Set(routes)];
+    const models = await client.query(`
+      SELECT id FROM models WHERE id=ANY($1::uuid[]) AND archived_at IS NULL
+        AND ($2::uuid IS NULL OR teacher_id IS NULL OR teacher_id=$2)
+      ORDER BY id FOR SHARE`, [distinct, teacherId ?? null]);
+    if (models.rowCount !== distinct.length) throw invalid("Choose models available in this workspace.");
+  }
+
   async modelEnabled(model: string) {
-    return (await this.db.query("SELECT 1 FROM models WHERE id=$1 AND enabled", [model])).rowCount === 1;
+    return (await this.db.query("SELECT 1 FROM models WHERE id=$1 AND enabled AND archived_at IS NULL", [model])).rowCount === 1;
   }
 
   async servers() {
@@ -202,28 +241,43 @@ export class Catalog {
   }
 
   async agent(agent: string, client: Database | Tx = this.db, lock = false) {
-    const { rows: [row] } = await client.query<AgentRow>("SELECT id,draft,draft_revision,published_id,access_mode FROM agents WHERE id=$1" + (lock ? " FOR UPDATE" : ""), [id.parse(agent)]);
+    const { rows: [row] } = await client.query<AgentRow>("SELECT id,draft,draft_revision,published_id,access_mode FROM agents WHERE id=$1 AND archived_at IS NULL" + (lock ? " FOR UPDATE" : ""), [id.parse(agent)]);
     if (!row) throw missing("Agent not found.");
     return row;
   }
 
   async adminAgents(teacher?: string) {
-    return (await this.db.query("SELECT a.id,a.draft->>'label' AS label,a.published_id,v.version FROM agents a LEFT JOIN agent_versions v ON v.id=a.published_id WHERE ($1::uuid IS NULL OR a.teacher_id=$1) ORDER BY a.created_at DESC", [teacher ?? null])).rows;
+    return (await this.db.query(`
+      SELECT a.id,a.draft->>'label' AS label,a.published_id,v.version,
+        m.spec->>'label' AS "modelLabel",jsonb_array_length(a.draft->'tools') AS "toolCount"
+      FROM agents a LEFT JOIN agent_versions v ON v.id=a.published_id
+      LEFT JOIN models m ON m.id=(a.draft->'routes'->>0)::uuid AND m.archived_at IS NULL
+      WHERE a.archived_at IS NULL AND ($1::uuid IS NULL OR a.teacher_id=$1) ORDER BY a.created_at DESC`, [teacher ?? null])).rows;
   }
 
   async requireOwnedAgent(teacher: string, agent: string) {
-    const result = await this.db.query("SELECT 1 FROM agents WHERE id=$1 AND teacher_id=$2", [id.parse(agent), teacher]);
+    const result = await this.db.query("SELECT 1 FROM agents WHERE id=$1 AND teacher_id=$2 AND archived_at IS NULL", [id.parse(agent), teacher]);
     if (!result.rowCount) throw missing("Agent not found.");
+  }
+
+  async archiveAgent(actor: string, agent: string) {
+    return transaction(this.db, async (client) => {
+      const result = await client.query("UPDATE agents SET archived_at=now() WHERE id=$1 AND teacher_id=$2 AND archived_at IS NULL", [id.parse(agent), actor]);
+      if (!result.rowCount) throw missing("Agent not found.");
+      await client.query("DELETE FROM course_agents WHERE agent_id=$1", [agent]);
+      await audit(client, actor, agent, "agent.archived");
+      return { ok: true };
+    });
   }
 
   async recommendationAgents(teacher: string) {
     const { rows } = await this.db.query<{ id: string; label: string; preview: boolean }>(`
       SELECT a.id,a.draft->>'label' AS label,true AS preview FROM agents a
-      WHERE a.teacher_id=$1 AND a.draft->'tools' @> $2::jsonb
+      WHERE a.teacher_id=$1 AND a.archived_at IS NULL AND a.draft->'tools' @> $2::jsonb
       UNION ALL
       SELECT a.id,v.snapshot->'config'->>'label' AS label,false AS preview FROM agents a
       JOIN agent_versions v ON v.id=a.published_id
-      WHERE v.snapshot->'config'->'tools' @> $2::jsonb AND
+      WHERE a.archived_at IS NULL AND v.snapshot->'config'->'tools' @> $2::jsonb AND
         (a.access_mode='all' OR a.teacher_id=$1 OR EXISTS(SELECT 1 FROM agent_access g WHERE g.agent_id=a.id AND g.account_id=$1))
       ORDER BY label,preview
     `, [teacher, json([{ key: insightsTool.key }])]);
@@ -237,30 +291,38 @@ export class Catalog {
   }
 
   async createAgent(actor: string, body: unknown, teacher = false) {
-    const input = z.object({ label }).parse(body);
+    const input = z.object({ label, config: agentConfig.optional() }).parse(body);
+    const config = { ...(input.config ?? blankAgent), label: input.label };
+    if (teacher && !teachingConfigAllowed(config)) throw invalid("Choose tools available in the teaching workspace.");
     return transaction(this.db, async (client) => {
-      const { rows: [agent] } = await client.query<AgentRow>("INSERT INTO agents(draft,teacher_id) VALUES($1,$2) RETURNING *", [json({ ...blankAgent, label: input.label }), teacher ? actor : null]);
+      await this.lockModelRoutes(config.routes, client, teacher ? actor : undefined);
+      const { rows: [agent] } = await client.query<AgentRow>("INSERT INTO agents(draft,teacher_id) VALUES($1,$2) RETURNING *", [json(config), teacher ? actor : null]);
       await audit(client, actor, agent.id, "agent.created");
       return agent;
     });
   }
 
-  async saveDraft(actor: string, agent: string, body: unknown) {
+  async saveDraft(actor: string, agent: string, body: unknown, teacher = false) {
     const input = z.object({ config: agentConfig, revision: z.number().int().positive() }).parse(body);
-    const result = await this.db.query<{ draft_revision: number }>(
-      "UPDATE agents SET draft=$2,draft_revision=draft_revision+1 WHERE id=$1 AND draft_revision=$3 RETURNING draft_revision",
-      [id.parse(agent), json(input.config), input.revision],
-    );
-    if (!result.rowCount) throw new HttpError(409, "draft_conflict", "The draft changed. Reload the agent before saving.");
-    await audit(this.db, actor, agent, "agent.draft_saved");
-    return result.rows[0];
+    if (teacher && !teachingConfigAllowed(input.config)) throw invalid("Choose tools available in the teaching workspace.");
+    return transaction(this.db, async (client) => {
+      await this.agent(agent, client, true);
+      await this.lockModelRoutes(input.config.routes, client, teacher ? actor : undefined);
+      const result = await client.query<{ draft_revision: number }>(
+        "UPDATE agents SET draft=$2,draft_revision=draft_revision+1 WHERE id=$1 AND draft_revision=$3 RETURNING draft_revision",
+        [id.parse(agent), json(input.config), input.revision],
+      );
+      if (!result.rowCount) throw new HttpError(409, "draft_conflict", "The draft changed. Reload the agent before saving.");
+      await audit(client, actor, agent, "agent.draft_saved");
+      return result.rows[0];
+    });
   }
 
-  async snapshot(config: AgentConfig, client: Database | Tx = this.db): Promise<Snapshot> {
+  async snapshot(config: AgentConfig, client: Database | Tx = this.db, teacherId?: string): Promise<Snapshot> {
     if (!config.instructions || config.routes.length === 0) throw invalid("Add instructions and at least one model.");
     const selections = [config.routes, config.tools.map(({ key }) => key), config.skills];
     if (selections.some((entries) => new Set(entries).size !== entries.length)) throw invalid("Remove duplicate models, tools or Skills.");
-    const models = await this.models(client);
+    const models = await this.models(client, teacherId);
     const tools = await this.tools(client);
     const chosenModels = config.routes.map((id) => models.find((model) => model.id === id && model.enabled));
     const chosenTools = config.tools.map(({ key }) => tools.find((tool) => tool.key === key && tool.enabled));
@@ -277,7 +339,8 @@ export class Catalog {
       if (teacher && !teachingConfigAllowed(row.draft)) {
         throw invalid("Choose tools available in the teaching workspace.");
       }
-      const snapshot = await this.snapshot(row.draft, client);
+      await this.lockModelRoutes(row.draft.routes, client, teacher ? actor : undefined);
+      const snapshot = await this.snapshot(row.draft, client, teacher ? actor : undefined);
       const { rows: [version] } = await client.query(
         "INSERT INTO agent_versions(agent_id,version,snapshot) SELECT $1,coalesce(max(version),0)+1,$2 FROM agent_versions WHERE agent_id=$1 RETURNING id,version",
         [agent, json(snapshot)],
@@ -291,8 +354,10 @@ export class Catalog {
   async rollback(actor: string, agent: string, version: string) {
     return transaction(this.db, async (client) => {
       await this.agent(agent, client, true);
-      const result = await client.query("UPDATE agents SET published_id=$2 WHERE id=$1 AND EXISTS(SELECT 1 FROM agent_versions WHERE agent_id=$1 AND id=$2)", [agent, id.parse(version)]);
-      if (!result.rowCount) throw missing("Published version not found.");
+      const { rows: [entry] } = await client.query<{ routes: string[] }>("SELECT snapshot->'config'->'routes' AS routes FROM agent_versions WHERE agent_id=$1 AND id=$2", [agent, id.parse(version)]);
+      if (!entry) throw missing("Published version not found.");
+      await this.lockModelRoutes(entry.routes, client);
+      await client.query("UPDATE agents SET published_id=$2 WHERE id=$1", [agent, version]);
       await audit(client, actor, agent, "agent.rolled_back", { id: version });
       return { ok: true };
     });
@@ -315,7 +380,7 @@ export class Catalog {
 
   async published(account: Account) {
     return (await this.db.query(
-      "SELECT a.id,v.snapshot->'config'->>'label' AS label,v.snapshot->'config'->>'description' AS description FROM agents a JOIN agent_versions v ON v.id=a.published_id WHERE a.access_mode='all' OR a.teacher_id=$1 OR EXISTS(SELECT 1 FROM agent_access WHERE agent_id=a.id AND account_id=$1) ORDER BY label",
+      "SELECT a.id,v.snapshot->'config'->>'label' AS label,v.snapshot->'config'->>'description' AS description FROM agents a JOIN agent_versions v ON v.id=a.published_id WHERE a.archived_at IS NULL AND (a.access_mode='all' OR a.teacher_id=$1 OR EXISTS(SELECT 1 FROM agent_access WHERE agent_id=a.id AND account_id=$1)) ORDER BY label",
       [account.id],
     )).rows;
   }

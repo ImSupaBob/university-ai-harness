@@ -143,7 +143,7 @@ function Catalogue({ chatIndex, role }: { chatIndex: boolean; role: LoginRole })
       <Heading title={chatIndex ? "Harness Chat" : role === "teacher" ? "Your teaching workspace" : "Your AI workspace"} text={chatIndex ? "Open a previous conversation or choose an agent to start a new one." : role === "teacher" ? "Open a subject or manage your teaching agents." : "Choose a subject or an agent to start a conversation."} />
       {!chatIndex && <div className="actions">
         {role === "teacher" && <><Link className="button primary" href="/teacher/questions">Review student questions →</Link>
-          <Link className="button secondary" href="/teacher/agents">Manage teaching agents →</Link></>}
+          <Link className="button secondary" href="/teacher/agents">Open Agent Harness →</Link></>}
         {conversations.length > 0 && <Link className="button secondary" href={"/chat/" + conversations[0].id}>Continue last conversation →</Link>}
       </div>}
     </section>
@@ -218,7 +218,7 @@ function App() {
         <Link href="/chat" aria-current={chat || chatIndex ? "page" : undefined}>Harness Chat</Link>
         {role !== "admin" && <Link href="/calendar" aria-current={calendar ? "page" : undefined}>Calendar</Link>}
         {role === "student" && <Link href="/statistics" aria-current={statistics ? "page" : undefined}>Statistics</Link>}
-        {role === "teacher" && <Link href="/teacher/agents" aria-current={teachingAgents ? "page" : undefined}>My Agents</Link>}
+        {role === "teacher" && <Link href="/teacher/agents" aria-current={teachingAgents ? "page" : undefined}>Agent Harness</Link>}
         {role === "teacher" && <Link href="/teacher/questions" aria-current={questions ? "page" : undefined}>Questions</Link>}
         {user.role === "admin" && <Link href="/admin" aria-current={isAdmin ? "page" : undefined}>Administration</Link>}
       </nav>

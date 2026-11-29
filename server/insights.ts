@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { id, type CourseInsights } from "../shared/contracts.js";
 import type { Catalog } from "./catalog.js";
-import { audit, json, type Database } from "./db.js";
+import { audit, json, transaction, type Database } from "./db.js";
 import { HttpError, invalid, missing } from "./http-errors.js";
 import { callModel, modelPayload } from "./providers.js";
 
@@ -43,10 +43,15 @@ export class Insights {
 
   async setModel(actor: string, body: unknown) {
     const { modelId } = z.object({ modelId: id.nullable() }).parse(body);
-    if (modelId && !(await this.catalog.models()).some((model) => model.id === modelId && model.enabled)) throw invalid("Choose an enabled model profile.");
-    await this.db.query("INSERT INTO course_analysis_settings(model_id) VALUES($1) ON CONFLICT(singleton) DO UPDATE SET model_id=excluded.model_id", [modelId]);
-    await audit(this.db, actor, "course_analysis", "course.analysis_model_changed", { modelId });
-    return { modelId };
+    return transaction(this.db, async (client) => {
+      if (modelId) {
+        await this.catalog.lockModelRoutes([modelId], client);
+        if (!(await this.catalog.models(client)).some((model) => model.id === modelId && model.enabled)) throw invalid("Choose an enabled model profile.");
+      }
+      await client.query("INSERT INTO course_analysis_settings(model_id) VALUES($1) ON CONFLICT(singleton) DO UPDATE SET model_id=excluded.model_id", [modelId]);
+      await audit(client, actor, "course_analysis", "course.analysis_model_changed", { modelId });
+      return { modelId };
+    });
   }
 
   async subjects(teacher: string) {

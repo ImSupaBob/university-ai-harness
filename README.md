@@ -34,7 +34,7 @@ For a networked pilot, serve the app over HTTPS through the university's reverse
 
 ## Subjects and learning tools
 
-Invite students and teachers in **Administration → Accounts**. In **Subjects**, create a subject, assign teachers and students, and attach the agents that will appear on its card. Teachers create, test, and publish their own agents under **My Agents**.
+Invite students and teachers in **Administration → Accounts**. In **Subjects**, create a subject, assign teachers and students, and attach the agents that will appear on its card. Teachers use **Agent Harness** to register their own models on approved connections and create, test, and publish agents. Shared model profiles are read-only for teachers. Deleting an agent preserves its chat history and models. Remove a model from active routes and analysis settings before deleting it.
 
 The **Moodle (demo)** tool returns recorded course descriptions, classes, and deadlines from local fixtures. Linking a subject to one of the sample courses filters that member's calendar to their linked samples. Student statistics show sample figures.
 

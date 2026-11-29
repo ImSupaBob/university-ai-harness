@@ -245,6 +245,24 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: .45rem 0; padding:
 .insight-item { padding: 1rem 0; overflow-wrap: anywhere; }
 .insight-item + .insight-item { border-top: 1px solid var(--line); }
 .insight-item h3, .insight-item p { margin-top: .45rem; }
+.harness-section .heading { margin-bottom: 1.25rem; }
+.harness-section > h2 { margin-bottom: .75rem; }
+.harness-row, .harness-list a { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .75rem; padding: .875rem 1rem; background: var(--canvas); border: 1.5px solid var(--line); border-radius: 16px; overflow-wrap: anywhere; }
+.harness-list small { display: block; font-weight: 400; }
+.harness-open { color: var(--brand); font-size: .8125rem; font-weight: 750; }
+.harness-dialog { width: min(calc(100% - 2rem), 45rem); max-height: calc(100dvh - 2rem); padding: 1.5rem; border: 1.5px solid var(--line); border-radius: var(--radius); background: var(--surface); color: var(--ink); box-shadow: var(--shadow); }
+.harness-dialog::backdrop { background: rgb(42 27 51 / 40%); }
+.harness-dialog .dialog-heading h2 { overflow-wrap: anywhere; }
+.harness-close { border: 0; flex-shrink: 0; font-size: 1.25rem; }
+.harness-model-dialog { max-width: 38rem; }
+.harness-model-edit { display: grid; padding: .25rem; background: transparent; border-color: transparent; text-align: left; justify-content: start; }
+.harness-tabs { display: flex; flex-wrap: wrap; gap: .75rem; margin-bottom: 1rem; border-bottom: 1px solid var(--line); }
+.harness-tabs button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; color: var(--muted); }
+.harness-tabs button[aria-pressed="true"] { border-bottom-color: var(--brand); color: var(--brand); }
+.harness-editor [hidden] { display: none; }
+.harness-version { margin-bottom: .75rem; }
+.harness-modal-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: .5rem; padding-top: .75rem; border-top: 1px solid var(--line); }
+.harness-delete { margin-right: auto; color: #9d2330; }
 
 @media (max-width: 880px) {
   .account-email { display: none; }

@@ -1,4 +1,5 @@
 import { z } from "zod";
+export { blankAgent, defaultBudget } from "./agent-defaults.js";
 
 export const id = z.uuid();
 export const label = z.string().trim().min(1).max(100);
@@ -17,7 +18,6 @@ export const budgets = z.object({
   contextBytes: z.number().int().min(4096).max(131072),
 });
 export type Budget = z.infer<typeof budgets>;
-export const defaultBudget: Budget = { tokens: 4096, modelCalls: 6, toolCalls: 6, activeSeconds: 120, contextBytes: 65536 };
 export const agentConfig = z.object({
   label,
   description: z.string().trim().max(280),
@@ -28,7 +28,6 @@ export const agentConfig = z.object({
   budget: budgets,
 });
 export type AgentConfig = z.infer<typeof agentConfig>;
-export const blankAgent: AgentConfig = { label: "New agent", description: "", instructions: "", routes: [], tools: [], skills: [], budget: defaultBudget };
 export const accessSpec = z.object({ mode: z.enum(["all", "selected"]), userIds: z.array(id).max(1000) });
 export const modelSpec = z.object({
   label,

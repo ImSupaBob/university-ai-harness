@@ -57,7 +57,7 @@ export class Courses {
     return transaction(this.db, async (client) => {
       const members = await client.query("SELECT id FROM accounts WHERE (id=ANY($1::uuid[]) AND role='teacher') OR (id=ANY($2::uuid[]) AND role IN ('student','user'))", [teachers, students]);
       if (members.rowCount !== teachers.length + students.length) throw invalid("Choose accounts with the correct course roles.");
-      const selected = await client.query("SELECT id FROM agents WHERE id=ANY($1::uuid[])", [agents]);
+      const selected = await client.query("SELECT id FROM agents WHERE id=ANY($1::uuid[]) AND archived_at IS NULL ORDER BY id FOR SHARE", [agents]);
       if (selected.rowCount !== agents.length) throw invalid("An agent in the selection is unavailable.");
       const values = [input.title, input.description, input.moodleId];
       const result = course === undefined
