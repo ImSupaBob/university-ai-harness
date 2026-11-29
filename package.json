@@ -1,12 +1,40 @@
 {
-  "name": "university-ai-harness",
-  "version": "1.0.0",
+  "name": "university-agent-platform",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=24" },
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
-    "start": "node --env-file-if-exists=.env server.js",
-    "dsh": "pwsh -NoProfile -File scripts/start-dsh.ps1",
-    "test": "node --test"
+    "build": "tsc -p tsconfig.server.json && vite build",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit",
+    "dev": "vite build && node --env-file-if-exists=.env --watch --import tsx server/main.ts",
+    "start": "node --env-file-if-exists=.env dist/server/main.js",
+    "admin:init": "node --env-file-if-exists=.env dist/server/bootstrap.js",
+    "workspace:runner": "node --env-file-if-exists=.env dist/server/workspace-runner.js",
+    "test": "node --import tsx --test tests/*.test.ts"
+  },
+  "dependencies": {
+    "@fastify/cookie": "^11.0.0",
+    "@fontsource-variable/inter": "^5.3.0",
+    "@modelcontextprotocol/client": "2.4.0",
+    "ajv": "^8.17.1",
+    "fastify": "^5.0.0",
+    "pg": "^8.15.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "yaml": "^2.8.0",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/server": "2.4.0",
+    "@types/node": "^24.0.0",
+    "@types/pg": "^8.15.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "tsx": "^4.20.0",
+    "typescript": "~5.9.0",
+    "vite": "^7.0.0"
   }
 }
